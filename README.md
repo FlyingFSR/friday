@@ -40,7 +40,16 @@ leaving your Mac.
   (Chinese character error rate 2.0% -> 1.2%, English word error rate 2.2% ->
   1.3%) and answered faster (median about 1.6 s -> 0.6 s); see
   [Known Limitations](#known-limitations).
-- **Fully on-device** — transcription by Qwen3-ASR inside the app; audio never leaves your machine.
+- **Your own vocabulary** — add the names you say and the ways they get
+  misheard in Settings > Vocabulary; Friday listens for them and fixes the
+  mishearings. A built-in list of AI and developer terms is on by default and
+  can be switched off.
+- **Filler words removed** — 嗯, 啊, 呃, 额 and "uh", "um", "erm" are cleaned out
+  at the start, middle or end of a sentence, while real words such as 额度
+  stay. On the maintainer's 103 test recordings it changed nothing it should
+  have kept. One switch turns it off.
+- **Fully on-device** — transcription by Qwen3-ASR inside the app; audio never
+  leaves your machine and, since 0.5.4, never touches its disk either.
 - **Configurable push-to-talk** — choose Right/Left Command, Right/Left Option,
   Right Control, or "Right Command or Right Control" (either key works, handy
   when you switch between a Mac keyboard and a PC keyboard); hold to record and
@@ -48,6 +57,11 @@ leaving your Mac.
 - **Paste anywhere** — text is inserted at your cursor, with clipboard restore
   afterward. Clipboard history apps that honor the nspasteboard.org "transient"
   marker (Maccy does by default) do not record your dictation.
+- **Esc to cancel** — while recording or while transcribing.
+- **Last five transcripts** — copy or re-paste them from the menu bar; kept in
+  memory only and gone when Friday quits.
+- **Settings window** — press ⌘, for the hotkey, microphone, language, where
+  the recording bubble appears, cleanup and vocabulary.
 - **Start at Login** — optional, from the menu bar menu.
 - **Secure-input aware** — automatically refuses to paste into password fields and other protected contexts.
 - **First-run onboarding** — guided setup for permissions and model download.
@@ -118,13 +132,15 @@ reasoning is in [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
   notarized, so first launch needs the **Open Anyway** flow. macOS 14+ on Apple
   Silicon; there is no Intel build.
 - **Memory.** The model stays loaded while Friday runs: about 2.3 GB resident,
-  more while transcribing a long recording (0.4's Whisper used about 1 GB).
-- **Opinionated text cleanup.** Friday rewrites words that sound like AI tools
-  ("cloud" -> "Claude", "codec" -> "Codex", and more) in **all** cleanup modes,
-  with no off switch yet — which means some ordinary English words get replaced
-  too. It also strips Korean and Japanese character runs (a filter kept from the
-  Whisper era), so Friday is currently unsuitable for dictating those languages. A
-  user-configurable vocabulary list is planned.
+  more while transcribing a long recording (0.4's Whisper used about 1 GB). It
+  is only released if macOS runs critically low on memory while Friday is idle.
+- **Product names that are also words.** With the built-in AI and developer
+  terms on (the default), smart cleanup capitalizes words that double as
+  product names, such as "cursor" -> "Cursor" and "sonnet" -> "Sonnet", and in
+  every mode "whisper"/"whispers" become "Whisper". Switch the list off in
+  Settings > Vocabulary if that gets in your way. Friday also strips Korean
+  and Japanese character runs (a filter kept from the Whisper era), so it is
+  currently unsuitable for dictating those languages.
 
 [Read the full list](docs/LIMITATIONS.md) before filing an issue — several of
 these are deliberate.
@@ -132,7 +148,9 @@ these are deliberate.
 ## Privacy
 
 Friday is local-first by design. Your audio is transcribed on your own machine
-and is never uploaded, logged remotely, or sent to any third party. Model files
+and is never uploaded, logged remotely, or sent to any third party. Recordings
+stay in memory and are never written to disk, and the last five transcripts
+live only in memory until Friday quits. Model files
 are downloaded directly from their source the first time they're needed.
 
 ## Development

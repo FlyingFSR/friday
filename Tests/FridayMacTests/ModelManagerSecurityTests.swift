@@ -78,6 +78,86 @@ struct ModelManagerSecurityTests {
       Issue.record("Unexpected error: \(error.localizedDescription)")
     }
   }
+
+  @Test
+  func downloadReportsCumulativeByteProgressAndSupportsCancellation() async throws {
+    let env = try SecurityTestEnvironment()
+    defer { env.tearDown() }
+
+    let config = Data(repeating: 0x41, count: 100)
+    let weights = Data(repeating: 0x42, count: 400)
+    let session = ProgressReportingDownloadSession(
+      root: env.root,
+      files: ["config.json": config, "weights.safetensors": weights]
+    )
+    let manager = env.makeManager(
+      files: [
+        ModelFile(name: "config.json", sizeBytes: Int64(config.count), sha256: sha256Hex(config)),
+        ModelFile(name: "weights.safetensors", sizeBytes: Int64(weights.count), sha256: sha256Hex(weights)),
+      ],
+      session: session
+    )
+
+    let collector = ProgressCollector()
+    _ = try await manager.ensureModelInstalled(.qwen3ASR) { progress in
+      collector.record(progress)
+    }
+
+    let events = collector.snapshot()
+    #expect(!events.isEmpty)
+    #expect(events.last?.bytesCompleted == 500)
+    #expect(events.last?.totalBytes == 500)
+    #expect(events.last?.fractionCompleted == 1.0)
+    #expect(events.contains(where: { $0.fileName == "weights.safetensors" && $0.bytesCompleted == 300 }))
+
+    // Verify cooperative cancellation stops before finishing a blocked download.
+    let cancelEnv = try SecurityTestEnvironment()
+    defer { cancelEnv.tearDown() }
+    let slowSession = CancellableSlowDownloadSession()
+    let cancelManager = cancelEnv.makeManager(
+      files: [ModelFile(name: "weights.safetensors", sizeBytes: 400, sha256: sha256Hex(weights))],
+      session: slowSession
+    )
+
+    let task = Task {
+      try await cancelManager.ensureModelInstalled(.qwen3ASR, onProgress: nil)
+    }
+    try await Task.sleep(nanoseconds: 50_000_000)
+    task.cancel()
+    await #expect(throws: CancellationError.self) {
+      _ = try await task.value
+    }
+  }
+
+  @Test
+  func cancellingDuringVerificationPreservesExistingValidModelFile() async throws {
+    let env = try SecurityTestEnvironment()
+    defer { env.tearDown() }
+
+    let validBytes = Data(repeating: 0x55, count: 1024)
+    let modelDir = env.modelsDirectory.appendingPathComponent(ModelTier.qwen3ASR.rawValue, isDirectory: true)
+    try FileManager.default.createDirectory(at: modelDir, withIntermediateDirectories: true)
+    let existingFile = modelDir.appendingPathComponent("weights.safetensors")
+    try validBytes.write(to: existingFile)
+
+    let manager = env.makeManager(
+      files: [ModelFile(name: "weights.safetensors", sizeBytes: Int64(validBytes.count), sha256: sha256Hex(validBytes))],
+      session: FileServingDownloadSession(root: env.root, files: [:])
+    )
+
+    let cancelledTask = Task {
+      try await Task.sleep(nanoseconds: 50_000_000)
+      return try await manager.ensureModelInstalled(.qwen3ASR, onProgress: nil)
+    }
+    cancelledTask.cancel()
+    await #expect(throws: CancellationError.self) {
+      _ = try await cancelledTask.value
+    }
+
+    // Valid existing file must still be intact on disk.
+    #expect(FileManager.default.fileExists(atPath: existingFile.path))
+    #expect(try Data(contentsOf: existingFile) == validBytes)
+  }
 }
 
 private struct SecurityTestEnvironment {
@@ -131,6 +211,67 @@ private final class FileServingDownloadSession: ModelDownloadSession, @unchecked
     try data.write(to: temp)
     let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
     return (temp, response)
+  }
+}
+
+private final class ProgressCollector: @unchecked Sendable {
+  private let lock = NSLock()
+  private var events: [ModelDownloadProgress] = []
+
+  func record(_ progress: ModelDownloadProgress) {
+    lock.lock()
+    events.append(progress)
+    lock.unlock()
+  }
+
+  func snapshot() -> [ModelDownloadProgress] {
+    lock.lock()
+    defer { lock.unlock() }
+    return events
+  }
+}
+
+private final class ProgressReportingDownloadSession: ModelDownloadSession, @unchecked Sendable {
+  let root: URL
+  let files: [String: Data]
+
+  init(root: URL, files: [String: Data]) {
+    self.root = root
+    self.files = files
+  }
+
+  func download(from url: URL) async throws -> (URL, URLResponse) {
+    try await download(from: url, onBytesWritten: nil)
+  }
+
+  func download(
+    from url: URL,
+    onBytesWritten: (@Sendable (Int64) -> Void)?
+  ) async throws -> (URL, URLResponse) {
+    guard let data = files[url.lastPathComponent] else {
+      throw FridayError.modelDownloadFailed("not served: \(url.lastPathComponent)")
+    }
+    let half = Int64(data.count / 2)
+    onBytesWritten?(half)
+    onBytesWritten?(Int64(data.count))
+    let temp = root.appendingPathComponent(UUID().uuidString)
+    try data.write(to: temp)
+    let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+    return (temp, response)
+  }
+}
+
+private final class CancellableSlowDownloadSession: ModelDownloadSession, @unchecked Sendable {
+  func download(from url: URL) async throws -> (URL, URLResponse) {
+    try await download(from: url, onBytesWritten: nil)
+  }
+
+  func download(
+    from url: URL,
+    onBytesWritten: (@Sendable (Int64) -> Void)?
+  ) async throws -> (URL, URLResponse) {
+    try await Task.sleep(nanoseconds: 5_000_000_000)
+    throw FridayError.modelDownloadFailed("should have been cancelled")
   }
 }
 

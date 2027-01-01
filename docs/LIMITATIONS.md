@@ -17,13 +17,14 @@ language itself, Qwen3-ASR translated Chinese inside mixed dictation into
 English, which is why the language is never left on automatic.
 
 All of this was measured on recordings by the maintainer, in one quiet room, with
-a single speaker (91 recordings across the evaluations). It measures real changes
+a single speaker (103 recordings across the evaluations). It measures real changes
 to real failure modes; it is not a general benchmark, and your voice, accent,
 room, and mix of languages may not behave the way that set did.
 
-Friday gives the model a short list of names as hot words (Claude, Codex,
-Qwen…). Rarely, a similar-sounding word is written as one of them: in the 41
-evaluation recordings, "Cursor" became "Claude" once.
+Friday gives the model a short list of names as hot words: the built-in AI and
+developer terms (Claude, Codex, Qwen, Cursor…) plus any terms you add to your
+own vocabulary. Rarely, a name is still misheard: in the 41 evaluation
+recordings, 71 of 72 product names came out right.
 
 ## No terminal punctuation
 
@@ -54,28 +55,36 @@ macOS 14 or later on Apple Silicon (MLX requires it). There is no Intel build.
 Friday ships one model: Qwen3-ASR 1.7B, 8-bit, about 2.2 GB to download. It stays
 loaded while Friday runs, at about 2.3 GB of resident memory and more while a
 long recording is being transcribed; 0.4's whisper-server used about 1 GB.
+Friday releases the model only when macOS reports critical memory pressure while
+Friday is idle, and loads it again the next time you dictate.
 Earlier Whisper-based builds offered Medium, Large v3 and Turbo; none of them is
 used by 0.5. A Whisper Medium file left over from 0.4 is not deleted, so going
 back to 0.4 needs no download.
 
-## Opinionated text cleanup
+## Product names that are also words
 
-Friday currently rewrites words that sound like AI coding tools — a standalone
-"cloud"/"claud" becomes "Claude", and "codec"/"cortex"/"code x" become "Codex" —
-in **all** cleanup modes, with no off switch yet.
+Up to 0.5.3, Friday rewrote the maintainer's own vocabulary for everyone, in
+every cleanup mode and with no off switch: "cloud" became "Claude", "codec"
+became "Codex", and "soul", "sole" and "fable" became "Sol" and "Fable". Since
+0.5.4 those rewrites are gone. Names you want corrected go in your own
+vocabulary (Settings > Vocabulary, stored in
+`~/Library/Application Support/Friday/vocabulary.json`). Only your own terms and
+the mishearings you list are rewritten, in any capitalization: add "Figma" and
+a lowercase "figma" becomes "Figma" too. Tick Case sensitive on an entry to
+leave other spellings alone.
 
-As of 0.4.0 the same applies to Whisper, macOS, ChatGPT and OpenAI, and to a few
-of the maintainer's own terms — which means the ordinary English words
-"sol"/"sole"/"soles"/"soul"/"souls" all become "Sol", "fable"/"fables" become
-"Fable", and "whisper"/"whispers" become "Whisper" (bare "whisper" is a
-casing-only rewrite; `whisper.cpp` and `whisper-server` are left alone). If you
-dictate those words in their ordinary sense, they will be replaced.
+What remains is the built-in list of AI and developer terms, on by default. It
+fixes clear mishearings such as "claud" -> "Claude" and "deep seek" ->
+"DeepSeek", and it gives the canonical spelling to words that double as
+product names: in every mode "whisper"/"whispers" become "Whisper" (while
+`whisper.cpp` and `whisper-cli` are left alone), "lama" becomes "Llama", and
+"grok", "gemini" and "mistral" are capitalized; smart cleanup also capitalizes
+"swift", "cursor", "copilot", "opus", "sonnet", "haiku" and "perplexity". If you
+use those words in their ordinary sense, switch the list off in Settings >
+Vocabulary; your own entries keep working. A few spellings are fixed even with
+the list off: OpenAI, ChatGPT, macOS, GPT version names, "pool request" ->
+"pull request", and 定 -> 订 before booking words such as 机票.
 
 Friday also strips runs of Korean (Hangul) and Japanese kana from results, a
 filter kept from the Whisper era when they were hallucination artifacts, so it
 is currently unsuitable for dictating Japanese or Korean.
-
-Both behaviors reflect the primary maintainer's daily Chinese/English workflow. A
-user-configurable vocabulary list is planned. If the aggressive rewrites start
-hurting ordinary English in practice, the intended order for narrowing them is
-sole/soul first, then whispers, then codec/cortex.

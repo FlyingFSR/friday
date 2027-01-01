@@ -113,27 +113,41 @@ enum PushToTalkModifier: Hashable {
   case control
 }
 
+enum HUDPlacement: String, Codable, CaseIterable, Identifiable {
+  case bottomCenter = "bottom_center"
+  case nearCursor = "near_cursor"
+
+  var id: String { rawValue }
+}
+
 struct FridaySettings: Codable {
   var defaultModel: ModelTier
   var installedModels: [ModelTier]
   var autoStart: Bool
   var textCleanup: TextCleanupMode
+  var removeFillerWords: Bool
   var pasteRestoreClipboard: Bool
   var blockSecureInput: Bool
   var retention: String
   var transcriptionLanguage: String
   var pushToTalkKey: PushToTalkKey
+  var hudPlacement: HUDPlacement
+  /// Persistent CoreAudio device UID (`nil` means follow macOS System Default).
+  var selectedInputDeviceUID: String?
 
   private enum CodingKeys: String, CodingKey {
     case defaultModel
     case installedModels
     case autoStart
     case textCleanup
+    case removeFillerWords
     case pasteRestoreClipboard
     case blockSecureInput
     case retention
     case transcriptionLanguage
     case pushToTalkKey = "hotkey"
+    case hudPlacement
+    case selectedInputDeviceUID
   }
 
   static let `default` = FridaySettings(
@@ -141,11 +155,14 @@ struct FridaySettings: Codable {
     installedModels: [],
     autoStart: false,
     textCleanup: .smart,
+    removeFillerWords: true,
     pasteRestoreClipboard: true,
     blockSecureInput: true,
     retention: "none",
     transcriptionLanguage: "auto",
-    pushToTalkKey: .rightCommand
+    pushToTalkKey: .rightCommand,
+    hudPlacement: .bottomCenter,
+    selectedInputDeviceUID: nil
   )
 
   init(from decoder: Decoder) throws {
@@ -159,11 +176,14 @@ struct FridaySettings: Codable {
       let legacyValue = try container.decodeIfPresent(String.self, forKey: .textCleanup)
       textCleanup = TextCleanupMode.fromLegacy(legacyValue)
     }
+    removeFillerWords = try container.decodeIfPresent(Bool.self, forKey: .removeFillerWords) ?? true
     pasteRestoreClipboard = try container.decode(Bool.self, forKey: .pasteRestoreClipboard)
     blockSecureInput = try container.decode(Bool.self, forKey: .blockSecureInput)
     retention = try container.decode(String.self, forKey: .retention)
     transcriptionLanguage = try container.decodeIfPresent(String.self, forKey: .transcriptionLanguage) ?? "auto"
     pushToTalkKey = (try? container.decode(PushToTalkKey.self, forKey: .pushToTalkKey)) ?? .rightCommand
+    hudPlacement = (try? container.decodeIfPresent(HUDPlacement.self, forKey: .hudPlacement)) ?? .bottomCenter
+    selectedInputDeviceUID = try container.decodeIfPresent(String.self, forKey: .selectedInputDeviceUID)
   }
 
   init(
@@ -171,20 +191,26 @@ struct FridaySettings: Codable {
     installedModels: [ModelTier],
     autoStart: Bool,
     textCleanup: TextCleanupMode,
+    removeFillerWords: Bool = true,
     pasteRestoreClipboard: Bool,
     blockSecureInput: Bool,
     retention: String,
     transcriptionLanguage: String = "auto",
-    pushToTalkKey: PushToTalkKey = .rightCommand
+    pushToTalkKey: PushToTalkKey = .rightCommand,
+    hudPlacement: HUDPlacement = .bottomCenter,
+    selectedInputDeviceUID: String? = nil
   ) {
     self.defaultModel = defaultModel
     self.installedModels = installedModels
     self.autoStart = autoStart
     self.textCleanup = textCleanup
+    self.removeFillerWords = removeFillerWords
     self.pasteRestoreClipboard = pasteRestoreClipboard
     self.blockSecureInput = blockSecureInput
     self.retention = retention
     self.transcriptionLanguage = transcriptionLanguage
     self.pushToTalkKey = pushToTalkKey
+    self.hudPlacement = hudPlacement
+    self.selectedInputDeviceUID = selectedInputDeviceUID
   }
 }

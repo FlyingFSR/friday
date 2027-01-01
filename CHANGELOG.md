@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.5.4 - 2027-01-02
+
+Friday now uses your words instead of the maintainer's, takes the "um"s out
+before the text lands, and finally has a Settings window. Underneath, your
+recordings no longer touch the disk, and pasting and long recordings both got
+steadier.
+
+- **Your vocabulary, not ours.** Until now Friday turned "cloud" into "Claude"
+  and "codec" into "Codex" for everyone, with no way to stop it. Those
+  rewrites are gone. In Settings > Vocabulary, add the names you actually say,
+  plus the ways Friday tends to mishear them: Friday listens for each name and
+  corrects the mishearings. A built-in list of AI and developer terms
+  (DeepSeek, Cursor, Kimi, 通义千问 and more) is on by default and has an
+  off switch. Everything lives in a plain `vocabulary.json` you can also edit
+  by hand.
+- **Fewer "um"s.** 嗯, 啊, 呃, 额 and English "uh", "um", "erm" are cleaned out
+  at the start, middle or end of a sentence, while real words survive: 额度 and
+  名额 stay put, and a reply that is just "嗯" or "对啊" is left as it is. On the
+  maintainer's 103 test recordings it changed nothing it should have kept. One
+  switch in Settings turns it off.
+- **A real Settings window.** Press ⌘, to choose your push-to-talk key,
+  microphone, dictation language, where the recording bubble appears and how
+  much cleanup you want. Model downloads show their actual progress and can
+  be cancelled.
+- **Your voice stays in memory.** Each recording used to be written to a
+  temporary file before transcription. Now it goes from the microphone to
+  text without touching the disk. Pick a specific microphone in Settings;
+  unplug it and Friday falls back to the system default.
+- **Second thoughts are free.** Press Esc to cancel while recording or while
+  Friday is transcribing. A tap shorter than a quarter second, or a recording
+  with no sound at all (a muted microphone, say), is now simply ignored.
+- **Your last five transcripts, one click away.** Copy or re-paste the last
+  one from the menu bar, or pick from the five most recent. They are kept in
+  memory only and are gone when Friday quits.
+- **Pasting you can count on.** Dictating into Raycast or Spotlight no longer
+  closes them, and quick back-to-back dictations no longer lose the clipboard
+  you had before. If Accessibility permission is missing, Friday says so and
+  leaves the text on the clipboard instead of claiming it pasted.
+- **"Cursor" stays Cursor.** Cursor joins the built-in list of names Friday
+  listens for, so it is less likely to come out as "Claude", the one name
+  mix-up in the maintainer's earlier tests. Overall accuracy is unchanged:
+  1.2% Chinese character errors and 1.3% English word errors on the
+  maintainer's 41 test recordings.
+- **Quicker on long takes, lighter on memory.** A 62-second Chinese recording
+  transcribes in 5.4 s instead of 6.4 s, and peak memory while transcribing is
+  about 0.4 GB lower. If macOS runs critically low on memory while Friday is
+  idle, Friday lets go of the model and loads it again the next time you
+  speak.
+- **Endings kept.** A sentence that ends in "thank you" or "bye" no longer
+  loses those words to an old filter from the Whisper days.
+- **Out of your way.** The recording bubble now sits at the bottom center of
+  the screen you are working on, clear of the line you are typing. "Near
+  Mouse Cursor" is still there in Settings.
+
+Upgrading from 0.5.3: your settings carry over, and you start with an empty
+personal vocabulary. If you relied on "cloud" becoming "Claude", add it back
+as a mishearing of Claude in Settings > Vocabulary.
+
 ## 0.5.3 - 2026-11-13
 
 A small release about everyday comfort: Friday is ready when your Mac is, keeps

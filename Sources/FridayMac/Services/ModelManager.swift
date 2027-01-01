@@ -1,13 +1,168 @@
 import CryptoKit
 import Foundation
 
+struct ModelDownloadProgress: Equatable, Sendable {
+  let tier: ModelTier
+  let fileName: String
+  let fileIndex: Int
+  let totalFiles: Int
+  let bytesCompleted: Int64
+  let totalBytes: Int64
+
+  var fractionCompleted: Double {
+    guard totalBytes > 0 else {
+      return 0
+    }
+    return min(1, max(0, Double(bytesCompleted) / Double(totalBytes)))
+  }
+
+  var formattedProgress: String {
+    let completed = ByteCountFormatter.string(fromByteCount: bytesCompleted, countStyle: .file)
+    let total = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+    return "\(completed) / \(total)"
+  }
+}
+
 protocol ModelDownloadSession {
   func download(from url: URL) async throws -> (URL, URLResponse)
+  func download(
+    from url: URL,
+    onBytesWritten: (@Sendable (Int64) -> Void)?
+  ) async throws -> (URL, URLResponse)
+}
+
+extension ModelDownloadSession {
+  func download(
+    from url: URL,
+    onBytesWritten: (@Sendable (Int64) -> Void)?
+  ) async throws -> (URL, URLResponse) {
+    try await download(from: url)
+  }
 }
 
 extension URLSession: ModelDownloadSession {
   func download(from url: URL) async throws -> (URL, URLResponse) {
     try await download(from: url, delegate: nil)
+  }
+
+  func download(
+    from url: URL,
+    onBytesWritten: (@Sendable (Int64) -> Void)?
+  ) async throws -> (URL, URLResponse) {
+    let delegate = StreamingURLDownloadDelegate(onBytesWritten: onBytesWritten)
+    let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+    let task = session.downloadTask(with: url)
+
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        delegate.start(task: task, session: session, continuation: continuation)
+      }
+    } onCancel: {
+      task.cancel()
+    }
+  }
+}
+
+/// Bridges `URLSessionDownloadDelegate` byte-level progress and cancellation to Swift concurrency.
+private final class StreamingURLDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+  private let lock = NSLock()
+  private let onBytesWritten: (@Sendable (Int64) -> Void)?
+  private var continuation: CheckedContinuation<(URL, URLResponse), Error>?
+  private var stagedTempURL: URL?
+  private var session: URLSession?
+
+  init(onBytesWritten: (@Sendable (Int64) -> Void)?) {
+    self.onBytesWritten = onBytesWritten
+  }
+
+  func start(
+    task: URLSessionDownloadTask,
+    session: URLSession,
+    continuation: CheckedContinuation<(URL, URLResponse), Error>
+  ) {
+    lock.lock()
+    self.session = session
+    self.continuation = continuation
+    lock.unlock()
+    task.resume()
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    downloadTask: URLSessionDownloadTask,
+    didWriteData bytesWritten: Int64,
+    totalBytesWritten: Int64,
+    totalBytesExpectedToWrite: Int64
+  ) {
+    onBytesWritten?(totalBytesWritten)
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    downloadTask: URLSessionDownloadTask,
+    didFinishDownloadingTo location: URL
+  ) {
+    // Move immediately before URLSession deletes `location` upon returning from this callback.
+    let staged = FileManager.default.temporaryDirectory
+      .appendingPathComponent("friday-dl-\(UUID().uuidString).tmp")
+    do {
+      try FileManager.default.moveItem(at: location, to: staged)
+      lock.lock()
+      stagedTempURL = staged
+      lock.unlock()
+    } catch {
+      finish(with: .failure(error))
+    }
+  }
+
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    didCompleteWithError error: Error?
+  ) {
+    if let error {
+      cleanupStagedFile()
+      if (error as NSError).domain == NSURLErrorDomain,
+         (error as NSError).code == NSURLErrorCancelled {
+        finish(with: .failure(CancellationError()))
+      } else {
+        finish(with: .failure(error))
+      }
+      return
+    }
+
+    lock.lock()
+    let fileURL = stagedTempURL
+    stagedTempURL = nil
+    lock.unlock()
+
+    guard let fileURL, let response = task.response else {
+      finish(with: .failure(FridayError.modelDownloadFailed("incomplete download response")))
+      return
+    }
+    finish(with: .success((fileURL, response)))
+  }
+
+  private func cleanupStagedFile() {
+    lock.lock()
+    let url = stagedTempURL
+    stagedTempURL = nil
+    lock.unlock()
+    if let url {
+      try? FileManager.default.removeItem(at: url)
+    }
+  }
+
+  private func finish(with result: Result<(URL, URLResponse), Error>) {
+    lock.lock()
+    let cont = continuation
+    continuation = nil
+    let activeSession = session
+    session = nil
+    lock.unlock()
+
+    activeSession?.finishTasksAndInvalidate()
+    cont?.resume(with: result)
   }
 }
 
@@ -58,29 +213,107 @@ actor ModelManager {
   /// Returns the model directory once every file in it matches its pinned checksum, copying
   /// from the app bundle or downloading whatever is missing or wrong.
   func ensureModelInstalled(_ tier: ModelTier) async throws -> URL {
+    try await ensureModelInstalled(tier, onProgress: nil)
+  }
+
+  func ensureModelInstalled(
+    _ tier: ModelTier,
+    onProgress: (@Sendable (ModelDownloadProgress) -> Void)?
+  ) async throws -> URL {
     let descriptor = try descriptor(for: tier)
     guard !descriptor.files.isEmpty, descriptor.files.allSatisfy({ isValidHash($0.sha256) }) else {
       throw FridayError.modelChecksumUnavailable(tier.rawValue)
     }
 
     let directory = modelDirectoryURL(for: tier)
+    let totalBytes = descriptor.files.reduce(Int64(0)) { $0 + $1.sizeBytes }
+    let totalFiles = descriptor.files.count
+
     if verifiedTiers.contains(tier), allFilesPresent(descriptor, in: directory) {
+      if let last = descriptor.files.last {
+        onProgress?(ModelDownloadProgress(
+          tier: tier,
+          fileName: last.name,
+          fileIndex: totalFiles,
+          totalFiles: totalFiles,
+          bytesCompleted: totalBytes,
+          totalBytes: totalBytes
+        ))
+      }
       return directory
     }
     try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
 
-    for file in descriptor.files {
+    var completedPriorBytes: Int64 = 0
+    for (index, file) in descriptor.files.enumerated() {
+      try Task.checkCancellation()
+      let fileIndex = index + 1
       let destination = directory.appendingPathComponent(file.name)
+
+      onProgress?(ModelDownloadProgress(
+        tier: tier,
+        fileName: file.name,
+        fileIndex: fileIndex,
+        totalFiles: totalFiles,
+        bytesCompleted: completedPriorBytes,
+        totalBytes: totalBytes
+      ))
+
       if fileManager.fileExists(atPath: destination.path) {
-        if (try? verify(destination, against: file)) != nil {
+        do {
+          try verify(destination, against: file)
+          completedPriorBytes += file.sizeBytes
+          onProgress?(ModelDownloadProgress(
+            tier: tier,
+            fileName: file.name,
+            fileIndex: fileIndex,
+            totalFiles: totalFiles,
+            bytesCompleted: completedPriorBytes,
+            totalBytes: totalBytes
+          ))
           continue
+        } catch is CancellationError {
+          // Never delete an existing valid model file when verification is cancelled.
+          throw CancellationError()
+        } catch {
+          try? fileManager.removeItem(at: destination)
         }
-        try? fileManager.removeItem(at: destination)
       }
+
       if try copyBundledFileIfAvailable(tier, file: file, to: destination) {
+        completedPriorBytes += file.sizeBytes
+        onProgress?(ModelDownloadProgress(
+          tier: tier,
+          fileName: file.name,
+          fileIndex: fileIndex,
+          totalFiles: totalFiles,
+          bytesCompleted: completedPriorBytes,
+          totalBytes: totalBytes
+        ))
         continue
       }
-      try await download(file, from: descriptor.baseURL, to: destination)
+
+      let baseCompleted = completedPriorBytes
+      try await download(file, from: descriptor.baseURL, to: destination) { fileBytes in
+        let clampedFileBytes = min(file.sizeBytes, max(0, fileBytes))
+        onProgress?(ModelDownloadProgress(
+          tier: tier,
+          fileName: file.name,
+          fileIndex: fileIndex,
+          totalFiles: totalFiles,
+          bytesCompleted: min(totalBytes, baseCompleted + clampedFileBytes),
+          totalBytes: totalBytes
+        ))
+      }
+      completedPriorBytes += file.sizeBytes
+      onProgress?(ModelDownloadProgress(
+        tier: tier,
+        fileName: file.name,
+        fileIndex: fileIndex,
+        totalFiles: totalFiles,
+        bytesCompleted: min(totalBytes, completedPriorBytes),
+        totalBytes: totalBytes
+      ))
     }
 
     verifiedTiers.insert(tier)
@@ -121,20 +354,32 @@ actor ModelManager {
     return true
   }
 
-  private func download(_ file: ModelFile, from baseURL: String, to destination: URL) async throws {
+  private func download(
+    _ file: ModelFile,
+    from baseURL: String,
+    to destination: URL,
+    onBytesWritten: (@Sendable (Int64) -> Void)?
+  ) async throws {
     guard let sourceURL = URL(string: baseURL)?.appendingPathComponent(file.name) else {
       throw FridayError.modelNotFound
     }
 
     let (downloadedURL, response): (URL, URLResponse)
     do {
-      (downloadedURL, response) = try await downloadSession.download(from: sourceURL)
+      (downloadedURL, response) = try await downloadSession.download(
+        from: sourceURL,
+        onBytesWritten: onBytesWritten
+      )
+    } catch is CancellationError {
+      throw CancellationError()
     } catch {
       throw FridayError.modelDownloadFailed("\(file.name): \(error.localizedDescription)")
     }
     defer {
       try? fileManager.removeItem(at: downloadedURL)
     }
+
+    try Task.checkCancellation()
 
     guard let httpResponse = response as? HTTPURLResponse else {
       throw FridayError.modelDownloadFailed("\(file.name): unexpected response type")
@@ -175,6 +420,9 @@ actor ModelManager {
     try fileManager.copyItem(at: bundled, to: destination)
     do {
       try verify(destination, against: file)
+    } catch is CancellationError {
+      try? fileManager.removeItem(at: destination)
+      throw CancellationError()
     } catch {
       try? fileManager.removeItem(at: destination)
       throw error
@@ -217,6 +465,7 @@ actor ModelManager {
 
     var hasher = SHA256()
     while true {
+      try Task.checkCancellation()
       let data = try handle.read(upToCount: 4_194_304) ?? Data()
       if data.isEmpty {
         break

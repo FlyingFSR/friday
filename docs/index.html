@@ -33,7 +33,7 @@
 {"@context":"https://schema.org","@type":"SoftwareApplication","name":"Friday",
 "description":"On-device Mac dictation for people who switch between Chinese and English mid-sentence. Runs Qwen3-ASR locally; no cloud, no account, no telemetry.",
 "applicationCategory":"UtilitiesApplication","operatingSystem":"macOS 14 or later, Apple Silicon",
-"softwareVersion":"0.5.3","license":"https://opensource.org/licenses/MIT",
+"softwareVersion":"0.5.4","license":"https://opensource.org/licenses/MIT",
 "offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},
 "downloadUrl":"https://github.com/FlyingFSR/friday/releases/latest",
 "url":"https://friday.quietseaai.win/","sameAs":["https://github.com/FlyingFSR/friday"],
@@ -88,10 +88,10 @@ document.documentElement.setAttribute('data-lang',l);document.documentElement.la
       <figcaption><span lang="zh">示意动画，不是录屏。句子来自项目测试集：英文还是英文，中文还是中文，不丢词，不翻译。</span><span lang="en">An illustration, not a screen recording. The sentence is from the project's test set: English stays English, Chinese stays Chinese. Nothing dropped, nothing translated.</span></figcaption>
     </figure>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/FlyingFSR/friday/releases/latest/download/Friday-macos-arm64.zip"><span lang="zh">下载 Friday 0.5.3</span><span lang="en">Download Friday 0.5.3</span></a>
+      <a class="btn primary" href="https://github.com/FlyingFSR/friday/releases/latest/download/Friday-macos-arm64.zip"><span lang="zh">下载 Friday 0.5.4</span><span lang="en">Download Friday 0.5.4</span></a>
       <a class="btn" href="https://github.com/FlyingFSR/friday"><span lang="zh">在 GitHub 查看源码</span><span lang="en">View source on GitHub</span></a>
     </div>
-    <p class="small ver"><span lang="zh">0.5.3 · 2026 年 11 月 13 日 · 约 40 MB · <a href="https://github.com/FlyingFSR/friday/releases/latest">更新内容</a></span><span lang="en">0.5.3 · Nov 13, 2026 · about 40 MB · <a href="https://github.com/FlyingFSR/friday/releases/latest">What's new</a></span></p>
+    <p class="small ver"><span lang="zh">0.5.4 · 2027 年 1 月 2 日 · 约 42 MB · <a href="https://github.com/FlyingFSR/friday/releases/latest">更新内容</a></span><span lang="en">0.5.4 · Jan 2, 2027 · about 42 MB · <a href="https://github.com/FlyingFSR/friday/releases/latest">What's new</a></span></p>
     <p class="small"><span lang="zh">需要 Apple 芯片 Mac、macOS 14+。目前是未签名预览版，第一次打开要多点一步，<a href="#install">看安装</a>。</span><span lang="en">Requires an Apple Silicon Mac on macOS 14+. Builds are unsigned previews, so first launch needs one extra step. <a href="#install">See Install</a>.</span></p>
   </div>
 </section>
@@ -123,13 +123,16 @@ document.documentElement.setAttribute('data-lang',l);document.documentElement.la
       </article>
       <article class="card">
         <h3><span lang="zh">缺点写在明处</span><span lang="en">Limitations stated up front</span></h3>
-        <p><span lang="zh">没测过别人的声音、句末不加标点、会改写像 AI 工具名的词，全都写在下面和仓库的 LIMITATIONS 里。</span><span lang="en">Untested on other voices, no sentence-final punctuation, opinionated rewrites of AI tool names: all listed below and in the repo's LIMITATIONS.</span></p>
+        <p><span lang="zh">没测过别人的声音、句末不加标点、暂时不适合日语和韩语，全都写在下面和仓库的 LIMITATIONS 里。</span><span lang="en">Untested on other voices, no sentence-final punctuation, not yet suited to Japanese or Korean: all listed below and in the repo's LIMITATIONS.</span></p>
       </article>
       <article class="card">
         <h3><span lang="zh">日常用得顺手</span><span lang="en">Small things done right</span></h3>
         <ul>
           <li><span lang="zh">快捷键可选右 Command（默认）、左 Command、左右 Option、右 Control，或“右 Command 和右 Control 都能用”</span><span lang="en">Push-to-talk on Right Command (default), Left Command, Left or Right Option, Right Control, or either Right Command or Right Control</span></li>
           <li><span lang="zh">文字插入光标处，之后还原原来的剪贴板</span><span lang="en">Pastes at your cursor and restores your clipboard</span></li>
+          <li><span lang="zh">自己的词典：加上常说的名字和它常被听成的样子，听错了自动改回来</span><span lang="en">Your own vocabulary: add the names you say and how they get misheard, and Friday fixes them</span></li>
+          <li><span lang="zh">嗯、啊、呃和 uh、um 自动洗掉，“额度”这类正经词不误伤</span><span lang="en">Filler words like 嗯, 呃, "uh" and "um" cleaned out, real words like 额度 left alone</span></li>
+          <li><span lang="zh">按 Esc 随时取消；菜单栏能找回最近 5 条，只存在内存里</span><span lang="en">Esc cancels at any point; the last five transcripts are in the menu bar, kept in memory only</span></li>
           <li><span lang="zh">遇到密码框等受保护输入，拒绝粘贴</span><span lang="en">Refuses to paste into password fields</span></li>
           <li><span lang="zh">首次引导：开权限、下模型</span><span lang="en">First-run onboarding for permissions and the model</span></li>
         </ul>
@@ -171,7 +174,8 @@ document.documentElement.setAttribute('data-lang',l);document.documentElement.la
         <li><span lang="zh"><strong>句末不加标点</strong>：默认会去掉最后的句号或问号，句子中间的标点会保留。</span><span lang="en"><strong>No sentence-final punctuation.</strong> Smart cleanup (the default) strips a trailing period or question mark. Punctuation inside the sentence is kept.</span></li>
         <li><span lang="zh"><strong>未签名，只支持 Apple 芯片</strong>：第一次打开要走“仍要打开”；没有 Intel 版本。</span><span lang="en"><strong>Unsigned, Apple Silicon only.</strong> First launch needs Open Anyway. No Intel build.</span></li>
         <li><span lang="zh"><strong>内存</strong>：模型常驻约 2.3 GB。</span><span lang="en"><strong>Memory.</strong> The model stays loaded at about 2.3 GB.</span></li>
-        <li><span lang="zh"><strong>会改写一些词</strong>：像 AI 工具名的词会被改掉（cloud → Claude，codec → Codex），目前所有模式都这样，还不能关。日文假名和韩文会被过滤，暂时不适合日语、韩语。可自定义的词表在计划中。</span><span lang="en"><strong>Opinionated rewrites.</strong> Words that sound like AI tools get rewritten in every cleanup mode ("cloud" → "Claude", "codec" → "Codex"), with no off switch yet. Japanese kana and Korean are filtered out. A user vocabulary list is planned.</span></li>
+        <li><span lang="zh"><strong>有些普通词恰好是产品名</strong>：自带的 AI 工具名词表默认打开，会把 cursor、sonnet 这类词写成 Cursor、Sonnet，不需要可以在设置里关掉。</span><span lang="en"><strong>Words that are also product names.</strong> The built-in AI terms list, on by default, writes words like "cursor" and "sonnet" as "Cursor" and "Sonnet". You can switch it off in Settings.</span></li>
+        <li><span lang="zh"><strong>暂不适合日语、韩语</strong>：日文假名和韩文会被过滤。</span><span lang="en"><strong>Not for Japanese or Korean yet.</strong> Japanese kana and Korean are filtered out.</span></li>
       </ul>
       <p class="fine"><span lang="zh">完整说明见 <a href="https://github.com/FlyingFSR/friday/blob/main/docs/LIMITATIONS.md">docs/LIMITATIONS.md</a>。</span><span lang="en">Full reasoning in <a href="https://github.com/FlyingFSR/friday/blob/main/docs/LIMITATIONS.md">docs/LIMITATIONS.md</a>.</span></p>
     </aside>
@@ -193,7 +197,7 @@ document.documentElement.setAttribute('data-lang',l);document.documentElement.la
         <th scope="col"><span lang="zh">平台</span><span lang="en">Platforms</span></th>
       </tr></thead>
       <tbody>
-        <tr class="me"><th scope="row">Friday</th><td><span lang="zh">本机</span><span lang="en">On device</span></td><td><span lang="zh">主打；语言总是指定，公开 50 条测试</span><span lang="en">Core focus; language always set, 50-clip test published</span></td><td>MIT</td><td><span lang="zh">免费</span><span lang="en">Free</span></td><td><span lang="zh">Apple 芯片 Mac</span><span lang="en">Apple Silicon Mac</span></td></tr>
+        <tr class="me"><th scope="row">Friday</th><td><span lang="zh">本机</span><span lang="en">On device</span></td><td><span lang="zh">主打；语言总是指定，公开 50 条测试；有自己的词典</span><span lang="en">Core focus; language always set, 50-clip test published; has a user vocabulary</span></td><td>MIT</td><td><span lang="zh">免费</span><span lang="en">Free</span></td><td><span lang="zh">Apple 芯片 Mac</span><span lang="en">Apple Silicon Mac</span></td></tr>
         <tr><th scope="row">TypeAloud</th><td><span lang="zh">本机（Qwen3-ASR）</span><span lang="en">On device (Qwen3-ASR)</span></td><td><span lang="zh">主打；模型从音频自动判断语言；有词典和自动替换</span><span lang="en">Core focus; model detects language from audio; has dictionary and auto-replacements</span></td><td>GPL-3.0</td><td><span lang="zh">免费（可选云端转写用你自己的 Groq / OpenAI key，费用由服务商收）</span><span lang="en">Free (optional cloud transcription with your own Groq / OpenAI key; provider charges apply)</span></td><td><span lang="zh">Mac（主力）；Windows、Linux 实验版</span><span lang="en">Mac (primary); Windows, Linux experimental</span></td></tr>
         <tr><th scope="row">Handy</th><td><span lang="zh">本机</span><span lang="en">On device</span></td><td><span lang="zh">没有专门调过</span><span lang="en">Not specifically tuned</span></td><td>MIT</td><td><span lang="zh">免费</span><span lang="en">Free</span></td><td>Mac / Windows / Linux</td></tr>
         <tr><th scope="row">VoiceInk</th><td><span lang="zh">本机</span><span lang="en">On device</span></td><td><span lang="zh">没有专门调过</span><span lang="en">Not specifically tuned</span></td><td>GPL-3.0</td><td><span lang="zh">源码免费，官方构建版付费</span><span lang="en">Source free; official builds paid</span></td><td>Mac</td></tr>
@@ -202,7 +206,7 @@ document.documentElement.setAttribute('data-lang',l);document.documentElement.la
       </tbody>
     </table>
     </div>
-    <p class="fine"><span lang="zh">如果你主要说英文，或者需要 Windows、Linux，Handy 更合适。需要自定义词表的话，TypeAloud 现在就有，Friday 还没有。</span><span lang="en">If you mostly dictate English or need Windows or Linux, Handy is a better fit. If you need a custom vocabulary today, TypeAloud has one and Friday doesn't yet.</span></p>
+    <p class="fine"><span lang="zh">如果你主要说英文，或者需要 Windows、Linux，Handy 更合适。</span><span lang="en">If you mostly dictate English or need Windows or Linux, Handy is a better fit.</span></p>
   </div>
 </section>
 
@@ -216,7 +220,7 @@ document.documentElement.setAttribute('data-lang',l);document.documentElement.la
     <details><summary><span lang="zh">准不准？</span><span lang="en">How accurate is it?</span></summary>
       <p><span lang="zh">在作者自己的 41 条录音上，中文错字率 1.2%，英文错词率 1.3%。这只是一个人、一个安静房间的结果，你的口音和环境可能不一样。欢迎把你的结果发到 <a href="https://github.com/FlyingFSR/friday/issues">Issues</a>。</span><span lang="en">On the maintainer's 41 recordings: 1.2% Chinese character error rate, 1.3% English word error rate. That's one speaker in one quiet room; your accent and room may differ. Results posted to <a href="https://github.com/FlyingFSR/friday/issues">Issues</a> are welcome.</span></p></details>
     <details><summary><span lang="zh">一句话里中英混着说真的行吗？</span><span lang="en">Does mixing Chinese and English in one sentence really work?</span></summary>
-      <p><span lang="zh">这是 Friday 存在的理由。识别语言总是指定（默认中文，也可选英文），英文句子依然写成英文。50 条“一句中文接一句英文”的录音里没有一句被翻译或丢掉。注意：像 cloud、codec 这类词会被改写成 Claude、Codex。</span><span lang="en">It's why Friday exists. The language is always set (Chinese unless you choose English), and English sentences stay English. In 50 "one sentence Chinese, one sentence English" recordings, none was translated or dropped. Note that words like "cloud" and "codec" get rewritten to "Claude" and "Codex".</span></p></details>
+      <p><span lang="zh">这是 Friday 存在的理由。识别语言总是指定（默认中文，也可选英文），英文句子依然写成英文。50 条“一句中文接一句英文”的录音里没有一句被翻译或丢掉。常说的人名、产品名可以加进自己的词典。</span><span lang="en">It's why Friday exists. The language is always set (Chinese unless you choose English), and English sentences stay English. In 50 "one sentence Chinese, one sentence English" recordings, none was translated or dropped. Names you say often can go in your own vocabulary.</span></p></details>
     <details><summary><span lang="zh">要钱吗？</span><span lang="en">What does it cost?</span></summary>
       <p><span lang="zh">免费，MIT 开源，没有订阅。</span><span lang="en">Nothing. Free and MIT licensed, no subscription.</span></p></details>
     <details><summary><span lang="zh">为什么第一次打开提示“无法验证”？</span><span lang="en">Why does macOS say it can't verify Friday?</span></summary>

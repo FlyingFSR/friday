@@ -2,7 +2,8 @@ import Testing
 @testable import FridayMac
 
 struct PostProcessServiceTests {
-  private let service = PostProcessService()
+  /// The maintainer fixture covers every pre-0.5.4 personal & aggressive brand test case.
+  private let service = PostProcessService(vocabulary: .maintainerFixture)
 
   @Test
   func cleanupNormalizesBrandWhenGluedToChinese() {
@@ -364,6 +365,8 @@ struct PostProcessServiceTests {
     #expect(service.cleanup("马斯克那个Grock最近更新了吗", mode: .none) == "马斯克那个Grok最近更新了吗")
     #expect(service.cleanup("Meta 的 Lama 和法国的 Mistral", mode: .none) == "Meta 的 Llama 和法国的 Mistral")
     #expect(service.cleanup("MiniMax 和质朴的 GLM", mode: .none) == "MiniMax 和智谱的 GLM")
+    #expect(service.cleanup("MiniMax 和智谱的 G L M", mode: .none) == "MiniMax 和智谱的 GLM")
+    #expect(service.cleanup("对比一下通亿千问", mode: .none) == "对比一下通义千问")
     #expect(service.cleanup("GPT5 和 gpt 4o 还有 GPT-5", mode: .none) == "GPT-5 和 GPT-4o 还有 GPT-5")
     #expect(service.cleanup("用 DeepSec 对比 Qoan", mode: .none) == "用 DeepSeek 对比 Qwen")
     #expect(service.cleanup("HaiCoo 和 hai coo 虽然便宜", mode: .none) == "Haiku 和 Haiku 虽然便宜")
@@ -547,5 +550,39 @@ struct PostProcessServiceTests {
     #expect(service.cleanup("流通一千万股", mode: .none) == "流通一千万股")
     #expect(service.cleanup("开通一千万的额度", mode: .none) == "开通一千万的额度")
     #expect(service.cleanup("GPT 四个版本", mode: .none) == "GPT 四个版本")
+  }
+
+  // MARK: - Dictated Punctuation Followed by Model Terminal Mark
+
+  @Test
+  func cleanupSmartPreservesDictatedPunctuationWhenModelAppendsTrailingPeriod() {
+    #expect(service.cleanup("今天先到这里句号。", mode: .smart) == "今天先到这里。")
+    #expect(service.cleanup("先记一下逗号。", mode: .smart) == "先记一下，")
+    #expect(service.cleanup("重点如下冒号。", mode: .smart) == "重点如下：")
+    #expect(service.cleanup("结束了。句号。", mode: .smart) == "结束了。")
+    // Three dots is an explicit ellipsis, not a model-guessed single period.
+    #expect(service.cleanup("今天先到这里句号...", mode: .smart) == "今天先到这里。...")
+  }
+
+  // MARK: - Conservative Filler Cleanup Integration
+
+  @Test
+  func cleanupSmartCleansFillersAndRejoinsCJKSpacesByDefault() {
+    #expect(service.cleanup("嗯，我觉得这个方案可以。", mode: .smart) == "我觉得这个方案可以")
+    #expect(
+      service.cleanup("我觉得 um 这个 pull request，uh，可以合并", mode: .smart)
+        == "我觉得这个 pull request，可以合并"
+    )
+    #expect(service.cleanup("嗯，先到这里句号", mode: .smart) == "先到这里。")
+    #expect(service.cleanup("今天先到这里，呃句号。", mode: .smart) == "今天先到这里。")
+    #expect(service.cleanup("今天先到这里，呃。", mode: .smart) == "今天先到这里")
+    #expect(service.cleanup("Um, we should ship this today.", mode: .smart) == "We should ship this today")
+  }
+
+  @Test
+  func cleanupSmartBypassesFillerCleanupWhenDisabled() {
+    let input = "嗯，我觉得 um 这个方案可以。"
+    #expect(service.cleanup(input, mode: .smart, removeFillerWords: false) == "嗯，我觉得 um 这个方案可以")
+    #expect(service.cleanup("嗯，我觉得这个方案可以。", mode: .none, removeFillerWords: true) == "嗯，我觉得这个方案可以。")
   }
 }

@@ -1,3 +1,4 @@
+import AppKit
 import Testing
 @testable import FridayMac
 
@@ -115,5 +116,105 @@ struct HotkeyServiceTests {
   @Test
   func combinedHotkeyRoundTripsThroughSettingsRawValue() {
     #expect(PushToTalkKey(rawValue: "right_command_or_control") == .rightCommandOrControl)
+  }
+
+  @Test
+  func keyDownActionPassesThroughWhenIdle() {
+    #expect(HotkeyService.keyDownAction(
+      keyCode: HotkeyService.escapeKeyCode,
+      activeModifiers: [],
+      pressedKeyCode: nil,
+      interceptEscape: false
+    ) == .passThrough)
+    #expect(HotkeyService.keyDownAction(
+      keyCode: 8, // C
+      activeModifiers: [.command],
+      pressedKeyCode: nil,
+      interceptEscape: false
+    ) == .passThrough)
+  }
+
+  @Test
+  func keyDownActionCancelsOnEscapeDuringRecordingAndTranscribing() {
+    let rightCommand = PushToTalkPhysicalKey.rightCommand.keyCode
+
+    // Esc while still holding PTT key during recording.
+    #expect(HotkeyService.keyDownAction(
+      keyCode: HotkeyService.escapeKeyCode,
+      activeModifiers: [.command],
+      pressedKeyCode: rightCommand,
+      interceptEscape: true
+    ) == .cancelAndConsume)
+
+    // Bare Esc while transcribing (key already released).
+    #expect(HotkeyService.keyDownAction(
+      keyCode: HotkeyService.escapeKeyCode,
+      activeModifiers: [],
+      pressedKeyCode: nil,
+      interceptEscape: true
+    ) == .cancelAndConsume)
+
+    // Modified Cmd+Esc and Shift+Esc while transcribing pass through untouched.
+    #expect(HotkeyService.keyDownAction(
+      keyCode: HotkeyService.escapeKeyCode,
+      activeModifiers: [.command],
+      pressedKeyCode: nil,
+      interceptEscape: true
+    ) == .passThrough)
+    #expect(HotkeyService.keyDownAction(
+      keyCode: HotkeyService.escapeKeyCode,
+      activeModifiers: [],
+      hasShift: true,
+      pressedKeyCode: nil,
+      interceptEscape: true
+    ) == .passThrough)
+  }
+
+  @Test
+  func keyDownActionSuppressesChordWhilePushToTalkKeyIsHeld() {
+    let rightCommand = PushToTalkPhysicalKey.rightCommand.keyCode
+
+    // Holding Right Command and pressing C (keyCode 8) is a copy shortcut, not dictation.
+    #expect(HotkeyService.keyDownAction(
+      keyCode: 8,
+      activeModifiers: [.command],
+      pressedKeyCode: rightCommand,
+      interceptEscape: true
+    ) == .suppressChord)
+  }
+
+  @Test
+  func isModifierPhysicallyDownUsesModifierFlagsAndCombinedKeyState() {
+    // Returns true when raw scancode state is false but NSEvent modifier flag is active.
+    #expect(HotkeyService.isModifierPhysicallyDown(
+      for: .command,
+      nsModifierFlags: .command,
+      cgFlags: [],
+      keyStateCombined: false
+    ) == true)
+
+    // Returns true when CGEventSource combined flags report the held modifier.
+    #expect(HotkeyService.isModifierPhysicallyDown(
+      for: .control,
+      nsModifierFlags: [],
+      cgFlags: .maskControl,
+      keyStateCombined: false
+    ) == true)
+
+    // Returns true when combined scancode state is true even without flags.
+    #expect(HotkeyService.isModifierPhysicallyDown(
+      for: .option,
+      nsModifierFlags: [],
+      cgFlags: [],
+      keyStateCombined: true
+    ) == true)
+
+    // Returns false only when all three signals report up.
+    #expect(HotkeyService.isModifierPhysicallyDown(
+      for: .command,
+      nsModifierFlags: .option,
+      cgFlags: .maskControl,
+      keyStateCombined: false
+    ) == false)
   }
 }

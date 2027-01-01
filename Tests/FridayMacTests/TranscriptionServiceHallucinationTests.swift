@@ -81,7 +81,7 @@ struct TranscriptionServiceHallucinationTests {
     )
   }
 
-  // MARK: - stripTrailingHallucination (silence "Thank you / Bye" tails)
+  // MARK: - stripTrailingHallucination (English video-outro tails & bilingual closing preservation)
 
   @Test
   func stripsThanksForWatchingAfterSentencePunctuation() {
@@ -90,9 +90,11 @@ struct TranscriptionServiceHallucinationTests {
   }
 
   @Test
-  func stripsTrailingTailAfterChinesePunctuation() {
-    let output = TranscriptionService.stripTrailingHallucination("今天就先到这里。 Bye bye")
-    #expect(output == "今天就先到这里。")
+  func preservesLegitimateBilingualClosingsThankYouAndBye() {
+    #expect(TranscriptionService.stripTrailingHallucination("今天先这样。Thank you.") == "今天先这样。Thank you.")
+    #expect(TranscriptionService.stripTrailingHallucination("今天就先到这里。 Bye bye") == "今天就先到这里。 Bye bye")
+    #expect(TranscriptionService.stripTrailingHallucination("我刚才问的是 you.") == "我刚才问的是 you.")
+    #expect(TranscriptionService.stripTrailingHallucination("今天先做到这里 Bye.") == "今天先做到这里 Bye.")
   }
 
   @Test
@@ -180,7 +182,8 @@ struct TranscriptionServiceHallucinationTests {
     // behind the closing mark, which used to fall outside the allowed context.
     #expect(TranscriptionService.stripTrailingHallucination("他说「就这样吧」谢谢观看") == "他说「就这样吧」")
     #expect(TranscriptionService.stripTrailingHallucination("会议纪要（第一版）谢谢观看") == "会议纪要（第一版）")
-    #expect(TranscriptionService.stripTrailingHallucination("他说“好的” Thank you.") == "他说“好的”")
+    #expect(TranscriptionService.stripTrailingHallucination("他说“好的” Thanks for watching.") == "他说“好的”")
+    #expect(TranscriptionService.stripTrailingHallucination("他说“好的” Thank you.") == "他说“好的” Thank you.")
   }
 
   @Test

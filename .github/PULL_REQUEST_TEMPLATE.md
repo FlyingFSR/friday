@@ -10,10 +10,10 @@ Explain the user-facing problem, maintenance issue, or bug this change addresses
 
 ## Verification
 
-- [ ] `swift build`
-- [ ] `swift test`
+- [ ] `swift build --build-system native`
+- [ ] `swift test --build-system native`
 - [ ] Manual macOS smoke test, if this touches permissions, hotkeys, paste,
-      model download, whisper-server, or release packaging
+      model download, the speech engine, or release packaging
 
 ## Notes
 

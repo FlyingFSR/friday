@@ -6,6 +6,9 @@ extension FridayController {
   }
 
   func prepareDiagnosticsLogFileIfNeeded() {
+    guard let diagnosticsLogURL else {
+      return
+    }
     let directory = diagnosticsLogURL.deletingLastPathComponent()
     try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
     if !fileManager.fileExists(atPath: diagnosticsLogURL.path) {
@@ -14,6 +17,9 @@ extension FridayController {
   }
 
   func appendDiagnosticsToDisk(_ line: String) {
+    guard let diagnosticsLogURL else {
+      return
+    }
     rotateDiagnosticsLogIfNeeded()
     guard let handle = try? FileHandle(forWritingTo: diagnosticsLogURL) else {
       return
@@ -34,7 +40,8 @@ extension FridayController {
 
   func rotateDiagnosticsLogIfNeeded() {
     let maxBytes: Int64 = 512 * 1024
-    guard let attributes = try? fileManager.attributesOfItem(atPath: diagnosticsLogURL.path),
+    guard let diagnosticsLogURL,
+          let attributes = try? fileManager.attributesOfItem(atPath: diagnosticsLogURL.path),
           let fileSize = attributes[.size] as? Int64,
           fileSize > maxBytes else {
       return
@@ -64,24 +71,61 @@ extension FridayController {
   }
 
   func installModel(_ tier: ModelTier) {
-    Task {
-      downloadingModel = tier
-      statusMessage = "Downloading \(tier.displayName)..."
-      hudController.show(state: .transcribing, message: statusMessage, duration: nil, showsCompletionCheck: false)
+    modelDownloadTask?.cancel()
+    let attemptID = UUID()
+    activeDownloadID = attemptID
+    downloadingModel = tier
+    downloadProgress = nil
+    downloadErrorMessage = nil
+    statusMessage = "Downloading \(tier.displayName)..."
+    log("Starting model install for \(tier.rawValue)")
+
+    modelDownloadTask = Task { @MainActor [weak self] in
+      guard let self else { return }
       do {
-        _ = try await modelManager.ensureModelInstalled(tier)
-        await refreshInstalledModelsFromDisk()
-        await loadSpeechEngineIfModelReady()
-        statusMessage = "\(tier.displayName) model ready"
-        pipelineState = .pasted
-        hudController.show(state: .pasted, message: statusMessage, duration: nil, showsCompletionCheck: true)
+        _ = try await self.modelManager.ensureModelInstalled(tier) { [weak self] progress in
+          Task { @MainActor [weak self] in
+            guard let self, self.activeDownloadID == attemptID else { return }
+            self.downloadProgress = progress
+          }
+        }
+        guard self.activeDownloadID == attemptID, !Task.isCancelled else { return }
+        await self.refreshInstalledModelsFromDisk()
+        guard self.activeDownloadID == attemptID, !Task.isCancelled else { return }
+        await self.loadSpeechEngineIfModelReady()
+        guard self.activeDownloadID == attemptID, !Task.isCancelled else { return }
+        self.statusMessage = "\(tier.displayName) model ready"
+        self.log("Model install finished for \(tier.rawValue)")
+      } catch is CancellationError {
+        guard self.activeDownloadID == attemptID else { return }
+        self.statusMessage = "Download cancelled"
+        self.log("Model install cancelled for \(tier.rawValue)")
       } catch {
-        fail(error.localizedDescription, sessionID: activeSessionID)
+        guard self.activeDownloadID == attemptID else { return }
+        self.downloadErrorMessage = error.localizedDescription
+        self.statusMessage = error.localizedDescription
+        self.log("Model install failed for \(tier.rawValue): \(error.localizedDescription)")
       }
-      downloadingModel = nil
-      updateOnboardingRequirement()
-      scheduleIdleReset(seconds: 1.0, sessionID: activeSessionID)
+      guard self.activeDownloadID == attemptID else { return }
+      self.activeDownloadID = nil
+      self.downloadingModel = nil
+      self.downloadProgress = nil
+      self.modelDownloadTask = nil
+      self.updateOnboardingRequirement()
     }
+  }
+
+  func cancelModelDownload() {
+    guard downloadingModel != nil else {
+      return
+    }
+    activeDownloadID = nil
+    modelDownloadTask?.cancel()
+    modelDownloadTask = nil
+    downloadingModel = nil
+    downloadProgress = nil
+    statusMessage = "Download cancelled"
+    log("Cancelled model download by user request")
   }
 
   func descriptor(for tier: ModelTier) -> ModelDescriptor? {

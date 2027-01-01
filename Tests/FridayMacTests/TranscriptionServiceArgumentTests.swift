@@ -3,21 +3,27 @@ import Testing
 
 struct TranscriptionServiceArgumentTests {
   @Test
-  func hotWordsIncludePersonalVocabulary() {
-    #expect(TranscriptionService.hotWords.contains("Fable"))
-    #expect(TranscriptionService.hotWords.contains("relay"))
-    #expect(TranscriptionService.hotWords.contains("Sol"))
+  func defaultHotWordsAreCleanNonPersonalAndIncludeCoreAITerms() {
+    let clean = TranscriptionService.hotWords
+    #expect(clean.contains("Friday"))
+    #expect(clean.contains("Claude"))
+    #expect(clean.contains("Codex"))
+    #expect(clean.contains("Cursor"))
+    #expect(clean.contains("Kimi"))
+    // Clean open-source default must not hardcode maintainer-specific personal terms.
+    #expect(!clean.contains("Fable"))
+    #expect(!clean.contains("quietsea"))
+    #expect(!clean.contains("Grokbot"))
   }
 
   @Test
-  func hotWordsMatchEvaluatedContext() {
-    // The context string scored in docs/qwen3-asr-eval-2026-10.md and the Swift port parity runs,
-    // plus "Grok Grokbot xAI X quietsea" added afterwards (not re-scored yet).
-    #expect(
-      TranscriptionService.hotWords ==
-        "Friday Codex Claude Fable relay Sol ChatGPT OpenAI DeepSeek Qwen 通义千问 Haiku Grok Grokbot xAI X quietsea Whisper whisper.cpp " +
-        "macOS Swift Git VAD React component system prompt pull request voice input flow"
-    )
+  func userEntriesAreSentAsHotWords() {
+    let personal = VocabularyConfiguration.maintainerFixture.hotWordsString()
+    #expect(personal.contains("Fable"))
+    #expect(personal.contains("relay"))
+    #expect(personal.contains("Sol"))
+    #expect(personal.contains("quietsea"))
+    #expect(personal.contains("Grokbot"))
   }
 
   @Test
@@ -79,9 +85,15 @@ struct TranscriptionServiceArgumentTests {
   }
 
   @Test
-  func trailingHallucinationStripsShortEnglishTailAfterChineseText() {
-    let output = TranscriptionService.stripTrailingHallucination("今天先做到这里 Thank you.")
-    #expect(output == "今天先做到这里")
+  func trailingHallucinationStripsEnglishOutroAfterChineseTextButPreservesThankYou() {
+    #expect(
+      TranscriptionService.stripTrailingHallucination("今天先做到这里 Thanks for watching.")
+        == "今天先做到这里"
+    )
+    #expect(
+      TranscriptionService.stripTrailingHallucination("今天先做到这里 Thank you.")
+        == "今天先做到这里 Thank you."
+    )
   }
 
   @Test

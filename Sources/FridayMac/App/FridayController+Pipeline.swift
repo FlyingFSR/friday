@@ -24,25 +24,43 @@ extension FridayController {
       updateOnboardingRequirement()
     }
 
-    do {
-      try ensureContinuousCaptureReady()
-      if !permissions.microphone {
-        inferredMicrophoneGranted = true
-        permissions.microphone = true
-        log("Microphone inferred as granted (recording started)")
-      }
+    let sessionID = UUID()
+    activeSessionID = sessionID
+    recordingDuration = 0
+    recordingLevel = 0
+    recordingTimerTicks = 0
+    missedPhysicalKeyTicks = 0
+    observedPhysicalKeyDownThisSession = false
+    pipelineState = .recording
+    statusMessage = "Recording..."
+    hudController.setPlacement(settings.hudPlacement)
+    hotkeyService.setInterceptEscape(true)
+    hudController.show(state: .recording, message: statusMessage, duration: recordingDuration, showsCompletionCheck: false)
+    updateOnboardingRequirement()
+    startRecordingTimer()
 
-      let sessionID = UUID()
-      activeSessionID = sessionID
-      recordingDuration = 0
-      recordingLevel = 0
-      pipelineState = .recording
-      statusMessage = "Recording..."
-      hudController.show(state: .recording, message: statusMessage, duration: recordingDuration, showsCompletionCheck: false)
-      updateOnboardingRequirement()
-      startRecordingTimer()
-    } catch {
-      fail(error.localizedDescription, sessionID: nil)
+    audioCaptureStartTask?.cancel()
+    audioCaptureStartTask = Task { @MainActor [weak self] in
+      guard let self else { return }
+      do {
+        try await self.ensureCaptureSessionStarted(sessionID: sessionID)
+        guard self.isSessionActive(sessionID) else { return }
+        if !self.permissions.microphone {
+          self.inferredMicrophoneGranted = true
+          self.permissions.microphone = true
+          self.log("Microphone inferred as granted (recording started)")
+          self.updateOnboardingRequirement()
+        }
+      } catch is CancellationError {
+        return
+      } catch {
+        guard self.isSessionActive(sessionID), self.pipelineState == .recording else {
+          return
+        }
+        self.stopRecordingTimer()
+        self.hotkeyService.setInterceptEscape(false)
+        self.fail(error.localizedDescription, sessionID: sessionID)
+      }
     }
   }
 
@@ -58,149 +76,484 @@ extension FridayController {
       return
     }
 
-    do {
-      let recording = try audioCaptureService.endSession()
-      if recording.duration < 0.25 {
-        throw FridayError.recordingTooShort
+    let pendingStartTask = audioCaptureStartTask
+    audioCaptureStartTask = nil
+    audioCaptureService.markSessionEnding(id: sessionID)
+
+    // Transition state immediately to prevent duplicate release handling, while deferring
+    // the "Transcribing..." HUD until short-tap and silence checks pass.
+    pipelineState = .transcribing
+    hotkeyService.setInterceptEscape(true)
+
+    transcriptionWatchdogTask?.cancel()
+    transcriptionWatchdogTask = nil
+    transcriptionTask?.cancel()
+    transcriptionTask = Task { [weak self] in
+      guard let self else { return }
+      if Task.isCancelled { return }
+
+      var cleanupPaths: [String] = []
+      defer {
+        if self.activeSessionID == sessionID {
+          self.transcriptionWatchdogTask?.cancel()
+          self.transcriptionWatchdogTask = nil
+          self.originApp = nil
+        }
+        self.cleanupTempFiles(cleanupPaths)
       }
 
-      pipelineState = .transcribing
-      statusMessage = "Transcribing..."
-      hudController.show(state: .transcribing, message: statusMessage, duration: nil, showsCompletionCheck: false)
+      if let pendingStartTask {
+        await pendingStartTask.value
+      }
+      guard self.isSessionActive(sessionID), !Task.isCancelled else {
+        self.audioCaptureService.cancelSession(id: sessionID)
+        return
+      }
 
-      transcriptionTask?.cancel()
-      transcriptionTask = Task { [weak self] in
-        guard let self else { return }
-        if Task.isCancelled { return }
-
-        let wavPath = recording.fileURL.path
-        var cleanupPaths: [String] = [wavPath]
-        defer {
-          self.cleanupTempFiles(cleanupPaths)
-          if self.activeSessionID == sessionID {
-            self.originApp = nil
-          }
+      let recording: RecordingResult
+      do {
+        recording = try await self.audioCaptureService.endSession(id: sessionID)
+      } catch is CancellationError {
+        return
+      } catch {
+        guard self.isSessionActive(sessionID), !Task.isCancelled else {
+          return
         }
+        self.hotkeyService.setInterceptEscape(false)
+        self.fail(error.localizedDescription, sessionID: sessionID)
+        return
+      }
+
+      if let fileURL = recording.fileURL {
+        cleanupPaths.append(fileURL.path)
+      }
+
+      guard self.isSessionActive(sessionID), !Task.isCancelled else {
+        return
+      }
+
+      if recording.duration < 0.25 {
+        // Accidental brush/tap: discard silently instead of flashing a red error banner.
+        self.resetToIdleImmediately()
+        self.log("Ignored short tap (\(Int((recording.duration * 1000).rounded())) ms)")
+        return
+      }
+
+      let audioInput: AudioInput
+      if let fileURL = recording.fileURL {
+        audioInput = .wavFile(fileURL)
+      } else {
+        guard !recording.samples.isEmpty else {
+          self.resetToIdleImmediately()
+          self.log("Ignored empty recording (audio engine did not produce samples before release)")
+          return
+        }
+        let silence = SilenceDetector.analyze(
+          samples: recording.samples,
+          sampleRate: recording.sampleRate
+        )
+        if silence.isPureSilence {
+          self.resetToIdleImmediately()
+          self.log(
+            "Skipped pure silence (peak=\(String(format: "%.5f", silence.peak)), " +
+            "maxRMS=\(String(format: "%.5f", silence.maxFrameRMS)))"
+          )
+          return
+        }
+        audioInput = .samples(recording.samples, sampleRate: recording.sampleRate)
+      }
+
+      self.statusMessage = "Transcribing..."
+      self.hudController.show(state: .transcribing, message: self.statusMessage, duration: nil, showsCompletionCheck: false)
+
+      // Arm watchdog BEFORE awaiting the SpeechEngine actor so a blocked warmup or prior
+      // cancelled GPU job cannot hang this session indefinitely without timeout coverage.
+      let coldTimeoutSeconds = self.transcriptionWatchdogTimeout(
+        forAudioDuration: recording.duration,
+        engineLoaded: false
+      )
+      self.startTranscriptionWatchdog(sessionID: sessionID, timeoutSeconds: coldTimeoutSeconds)
+
+      let engineLoaded = await self.speechEngine.isLoaded
+      guard self.isSessionActive(sessionID), !Task.isCancelled else {
+        return
+      }
+      if engineLoaded {
+        let warmTimeoutSeconds = self.transcriptionWatchdogTimeout(
+          forAudioDuration: recording.duration,
+          engineLoaded: true
+        )
+        self.startTranscriptionWatchdog(sessionID: sessionID, timeoutSeconds: warmTimeoutSeconds)
+      }
+
+      do {
+        let model = self.resolveTranscriptionModel()
+
+        let transcription: TranscriptionResult
+        do {
+          let request = TranscriptionRequest(
+            audio: audioInput,
+            model: model,
+            language: self.settings.transcriptionLanguage,
+            hotWords: self.vocabulary.hotWordsString()
+          )
+          transcription = try await self.transcriptionService.transcribe(request: request)
+          self.log("Transcription route model=\(model.rawValue)")
+          cleanupPaths.append(contentsOf: transcription.artifactPaths)
+          if !transcription.diagnostics.isEmpty {
+            self.log("Transcription diagnostics: \(transcription.diagnostics.joined(separator: " | "))")
+          }
+        } catch is CancellationError {
+          return
+        } catch let failure as TranscriptionFailure {
+          cleanupPaths.append(contentsOf: failure.artifactPaths)
+          self.log("Transcription failure reason=\(failure.reason)")
+          if !failure.diagnostics.isEmpty {
+            self.log("Transcription diagnostics: \(failure.diagnostics.joined(separator: " | "))")
+          }
+          throw FridayError.transcriptionFailed(failure.reason)
+        }
+
+        guard self.isSessionActive(sessionID), !Task.isCancelled else {
+          return
+        }
+
+        self.transcriptionWatchdogTask?.cancel()
+        self.transcriptionWatchdogTask = nil
+
+        self.log("Raw transcript stats: \(self.transcriptScriptStats(transcription.text))")
+        let cleaned = self.postProcessService.cleanup(
+          transcription.text,
+          mode: self.settings.textCleanup,
+          removeFillerWords: self.settings.removeFillerWords
+        )
+        self.log("Cleaned transcript stats: \(self.transcriptScriptStats(cleaned))")
+        self.log("Applied cleanup mode: \(self.settings.textCleanup.rawValue)")
+        self.recordRecentTranscript(cleaned)
+
+        if self.focusSafetyService.shouldBlockPaste(blockSecureInput: self.settings.blockSecureInput) {
+          throw FridayError.secureInputEnabled
+        }
+
+        let accessibilityNow = self.permissionService.accessibilityGranted()
+        if !accessibilityNow {
+          self.startPermissionPolling(duration: 10)
+          self.log("Accessibility permission unavailable; copying to clipboard instead of Cmd+V")
+          try self.pasteService.copyToClipboard(cleaned)
+          guard self.isSessionActive(sessionID), !Task.isCancelled else {
+            return
+          }
+
+          self.hotkeyService.setInterceptEscape(false)
+          self.pipelineState = .pasted
+          self.statusMessage = "Copied (grant Accessibility to auto-paste)"
+          self.hudController.show(
+            state: .pasted,
+            message: self.statusMessage,
+            duration: nil,
+            showsCompletionCheck: true
+          )
+          self.scheduleIdleReset(seconds: 1.4, sessionID: sessionID)
+          return
+        }
+
+        if !self.permissions.accessibility {
+          self.inferredAccessibilityGranted = true
+          self.permissions.accessibility = true
+          self.log("Accessibility verified before paste")
+          self.updateOnboardingRequirement()
+        }
+
+        await self.reactivateOriginAppIfFridayIsFrontmost()
+        guard self.isSessionActive(sessionID), !Task.isCancelled else {
+          return
+        }
+
+        let targetBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+          ?? self.originApp?.bundleIdentifier
 
         do {
-          let model = self.resolveTranscriptionModel()
+          try self.pasteService.paste(
+            cleaned,
+            restoreClipboard: self.settings.pasteRestoreClipboard,
+            targetBundleIdentifier: targetBundleID
+          )
 
-          let transcription: TranscriptionResult
-          do {
-            let request = TranscriptionRequest(
-              wavPath: wavPath,
-              model: model,
-              language: self.settings.transcriptionLanguage
-            )
-            transcription = try await self.transcriptionService.transcribe(request: request)
-            self.log("Transcription route model=\(model.rawValue)")
-            cleanupPaths.append(contentsOf: transcription.artifactPaths)
-            if !transcription.diagnostics.isEmpty {
-              self.log("Transcription diagnostics: \(transcription.diagnostics.joined(separator: " | "))")
-            }
-          } catch let failure as TranscriptionFailure {
-            cleanupPaths.append(contentsOf: failure.artifactPaths)
-            self.log("Transcription failure reason=\(failure.reason)")
-            if !failure.diagnostics.isEmpty {
-              self.log("Transcription diagnostics: \(failure.diagnostics.joined(separator: " | "))")
-            }
-            throw FridayError.transcriptionFailed(failure.reason)
-          }
-
-          guard self.isSessionActive(sessionID) else {
+          guard self.isSessionActive(sessionID), !Task.isCancelled else {
             return
           }
-          if Task.isCancelled { return }
 
-          self.log("Raw transcript stats: \(self.transcriptScriptStats(transcription.text))")
-          let cleaned = self.postProcessService.cleanup(transcription.text, mode: self.settings.textCleanup)
-          self.log("Cleaned transcript stats: \(self.transcriptScriptStats(cleaned))")
-          self.log("Applied cleanup mode: \(self.settings.textCleanup.rawValue)")
-
-          if self.focusSafetyService.shouldBlockPaste(blockSecureInput: self.settings.blockSecureInput) {
-            throw FridayError.secureInputEnabled
-          }
-
-          if !self.permissions.accessibility {
-            self.startPermissionPolling(duration: 10)
-            self.log("Accessibility preflight returned false; continuing without auto-prompt")
-          }
-
-          if let origin = self.originApp, !origin.isTerminated,
-             origin.processIdentifier != NSWorkspace.shared.frontmostApplication?.processIdentifier {
-            origin.activate()
-            try? await Task.sleep(nanoseconds: 150_000_000)
-          }
-
-          do {
-            try self.pasteService.paste(cleaned, restoreClipboard: self.settings.pasteRestoreClipboard)
-            let accessibilityNow = self.permissionService.accessibilityGranted()
-            if accessibilityNow && !self.permissions.accessibility {
-              self.inferredAccessibilityGranted = true
-              self.permissions.accessibility = true
-              self.log("Accessibility inferred as granted (paste succeeded)")
-              self.updateOnboardingRequirement()
-            }
-
-            guard self.isSessionActive(sessionID) else {
-              return
-            }
-
-            self.pipelineState = .pasted
-            self.statusMessage = "Done"
-            self.hudController.show(
-              state: .pasted,
-              message: "Done",
-              duration: nil,
-              showsCompletionCheck: true
-            )
-            self.log(
-              "Transcribed and pasted: model=\(self.settings.defaultModel.rawValue), " +
-              "lang=\(transcription.detectedLanguage.rawValue), durationMs=\(transcription.durationMs), " +
-              "cleanup=\(self.settings.textCleanup.rawValue)"
-            )
-            self.scheduleIdleReset(seconds: 0.8, sessionID: sessionID)
-          } catch {
-            try self.pasteService.copyToClipboard(cleaned)
-            guard self.isSessionActive(sessionID) else {
-              return
-            }
-
-            self.pipelineState = .pasted
-            self.statusMessage = "Copied to clipboard"
-            self.hudController.show(
-              state: .pasted,
-              message: "Copied to clipboard",
-              duration: nil,
-              showsCompletionCheck: true
-            )
-            self.log("Paste failed, copied instead: \(error.localizedDescription)")
-            self.scheduleIdleReset(seconds: 1.0, sessionID: sessionID)
-          }
+          self.hotkeyService.setInterceptEscape(false)
+          self.pipelineState = .pasted
+          self.statusMessage = "Done"
+          self.hudController.show(
+            state: .pasted,
+            message: "Done",
+            duration: nil,
+            showsCompletionCheck: true
+          )
+          self.log(
+            "Transcribed and pasted: model=\(self.settings.defaultModel.rawValue), " +
+            "lang=\(transcription.detectedLanguage.rawValue), durationMs=\(transcription.durationMs), " +
+            "cleanup=\(self.settings.textCleanup.rawValue)"
+          )
+          self.scheduleIdleReset(seconds: 0.8, sessionID: sessionID)
         } catch {
-          guard self.isSessionActive(sessionID) else {
+          try self.pasteService.copyToClipboard(cleaned)
+          guard self.isSessionActive(sessionID), !Task.isCancelled else {
             return
           }
-          self.fail(error.localizedDescription, sessionID: sessionID)
+
+          self.hotkeyService.setInterceptEscape(false)
+          self.pipelineState = .pasted
+          self.statusMessage = "Copied to clipboard"
+          self.hudController.show(
+            state: .pasted,
+            message: "Copied to clipboard",
+            duration: nil,
+            showsCompletionCheck: true
+          )
+          self.log("Paste failed, copied instead: \(error.localizedDescription)")
+          self.scheduleIdleReset(seconds: 1.0, sessionID: sessionID)
         }
+      } catch is CancellationError {
+        return
+      } catch {
+        guard self.isSessionActive(sessionID), !Task.isCancelled else {
+          return
+        }
+        self.fail(error.localizedDescription, sessionID: sessionID)
       }
-    } catch {
-      fail(error.localizedDescription, sessionID: sessionID)
     }
+  }
+
+  func handleCancel() {
+    switch pipelineState {
+    case .recording:
+      cancelRecordingSilently(reason: "Escape pressed")
+    case .transcribing:
+      // Clear activeSessionID before cancelling so any racing completion drops cleanly,
+      // and cancel any audio session that has not yet reached `endSession`.
+      let cancelledSessionID = activeSessionID
+      activeSessionID = nil
+      audioCaptureStartTask?.cancel()
+      audioCaptureStartTask = nil
+      audioCaptureService.cancelSession(id: cancelledSessionID)
+      transcriptionWatchdogTask?.cancel()
+      transcriptionWatchdogTask = nil
+      transcriptionTask?.cancel()
+      transcriptionTask = nil
+      originApp = nil
+      hotkeyService.setInterceptEscape(false)
+      cancelPendingIdleReset()
+      pipelineState = .idle
+      statusMessage = "Ready"
+      recordingDuration = 0
+      recordingLevel = 0
+      hudController.hide()
+      log("Cancelled transcription (Escape pressed)")
+    case .idle, .pasted, .error:
+      hotkeyService.setInterceptEscape(false)
+    }
+  }
+
+  func handleChordSuppress() {
+    guard pipelineState == .recording else {
+      return
+    }
+    cancelRecordingSilently(reason: "keyboard shortcut detected")
+  }
+
+  func cancelRecordingSilently(reason: String) {
+    let sessionID = activeSessionID
+    stopRecordingTimer()
+    audioCaptureStartTask?.cancel()
+    audioCaptureStartTask = nil
+    audioCaptureService.cancelSession(id: sessionID)
+    resetToIdleImmediately()
+    log("Cancelled recording (\(reason))")
+  }
+
+  private var isPipelineBusy: Bool {
+    pipelineState == .recording || pipelineState == .transcribing
+  }
+
+  func copyRecentTranscript(_ text: String) {
+    do {
+      try pasteService.copyToClipboard(text)
+      guard !isPipelineBusy else {
+        return
+      }
+      hudController.setPlacement(settings.hudPlacement)
+      hudController.show(
+        state: .pasted,
+        message: "Copied to clipboard",
+        duration: nil,
+        showsCompletionCheck: true
+      )
+      scheduleIdleReset(seconds: 0.9, sessionID: nil)
+    } catch {
+      guard !isPipelineBusy else {
+        log("Copy recent transcript failed while busy: \(error.localizedDescription)")
+        return
+      }
+      fail(error.localizedDescription, sessionID: nil)
+    }
+  }
+
+  func repasteRecentTranscript(_ text: String) {
+    guard !isPipelineBusy else {
+      return
+    }
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      // Give the status-bar menu a moment to dismiss so focus returns to the target app.
+      try? await Task.sleep(nanoseconds: 80_000_000)
+      guard !self.isPipelineBusy else {
+        return
+      }
+
+      if self.focusSafetyService.shouldBlockPaste(blockSecureInput: self.settings.blockSecureInput) {
+        self.fail(FridayError.secureInputEnabled.localizedDescription, sessionID: nil)
+        return
+      }
+
+      self.hudController.setPlacement(self.settings.hudPlacement)
+      if !self.permissionService.accessibilityGranted() {
+        self.copyRecentTranscript(text)
+        return
+      }
+
+      let targetBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+      do {
+        try self.pasteService.paste(
+          text,
+          restoreClipboard: self.settings.pasteRestoreClipboard,
+          targetBundleIdentifier: targetBundleID
+        )
+        guard !self.isPipelineBusy else {
+          return
+        }
+        self.hudController.show(
+          state: .pasted,
+          message: "Pasted",
+          duration: nil,
+          showsCompletionCheck: true
+        )
+        self.scheduleIdleReset(seconds: 0.8, sessionID: nil)
+      } catch {
+        self.copyRecentTranscript(text)
+      }
+    }
+  }
+
+  func transcriptionWatchdogTimeout(forAudioDuration audioDuration: TimeInterval, engineLoaded: Bool) -> TimeInterval {
+    if let override = transcriptionWatchdogOverrideSeconds {
+      return override
+    }
+    let base = max(20.0, min(120.0, audioDuration * 2.5 + 15.0))
+    return engineLoaded ? base : base + 20.0
+  }
+
+  private func startTranscriptionWatchdog(sessionID: UUID, timeoutSeconds: TimeInterval) {
+    transcriptionWatchdogTask?.cancel()
+    transcriptionWatchdogTask = Task { @MainActor [weak self] in
+      let clamped = max(0.01, timeoutSeconds)
+      try? await Task.sleep(nanoseconds: UInt64(clamped * 1_000_000_000))
+      guard let self, !Task.isCancelled else { return }
+      self.handleTranscriptionTimeout(sessionID: sessionID, timeoutSeconds: timeoutSeconds)
+    }
+  }
+
+  private func handleTranscriptionTimeout(sessionID: UUID, timeoutSeconds: TimeInterval) {
+    guard isSessionActive(sessionID), pipelineState == .transcribing else {
+      return
+    }
+    transcriptionWatchdogTask = nil
+    transcriptionTask?.cancel()
+    transcriptionTask = nil
+    originApp = nil
+    hotkeyService.setInterceptEscape(false)
+    log("Transcription watchdog triggered after \(String(format: "%.1f", timeoutSeconds))s")
+    fail("Transcription timed out.", sessionID: sessionID)
+  }
+
+  private func reactivateOriginAppIfFridayIsFrontmost() async {
+    let ownPID = ProcessInfo.processInfo.processIdentifier
+    guard let origin = originApp,
+          !origin.isTerminated,
+          origin.processIdentifier != ownPID,
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == ownPID else {
+      return
+    }
+
+    origin.activate()
+    await waitForFrontmostApplication(pid: origin.processIdentifier, maxWaitSeconds: 0.3, settleSeconds: 0.03)
+  }
+
+  private func waitForFrontmostApplication(
+    pid: pid_t,
+    maxWaitSeconds: TimeInterval,
+    settleSeconds: TimeInterval
+  ) async {
+    let deadline = Date().addingTimeInterval(maxWaitSeconds)
+    while Date() < deadline {
+      if Task.isCancelled { return }
+      if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+        try? await Task.sleep(nanoseconds: UInt64(settleSeconds * 1_000_000_000))
+        return
+      }
+      try? await Task.sleep(nanoseconds: 15_000_000)
+    }
+  }
+
+  private func resetToIdleImmediately() {
+    cancelPendingIdleReset()
+    activeSessionID = nil
+    originApp = nil
+    hotkeyService.setInterceptEscape(false)
+    pipelineState = .idle
+    statusMessage = "Ready"
+    recordingDuration = 0
+    recordingLevel = 0
+    recordingTimerTicks = 0
+    missedPhysicalKeyTicks = 0
+    observedPhysicalKeyDownThisSession = false
+    hudController.hide()
   }
 
   func startRecordingTimer() {
     stopRecordingTimer()
     recordingTimer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
       Task { @MainActor in
-        guard let self else { return }
+        guard let self, self.pipelineState == .recording else { return }
         self.recordingDuration += 0.05
-        self.hudController.show(
-          state: .recording,
-          message: self.statusMessage,
-          duration: self.recordingDuration,
-          showsCompletionCheck: false
-        )
+        self.recordingTimerTicks += 1
+        self.hudController.update(duration: self.recordingDuration)
+
+        if self.recordingDuration >= Self.maxRecordingDurationSeconds {
+          self.log("Max recording duration reached (\(Int(Self.maxRecordingDurationSeconds))s); finalizing")
+          self.hotkeyService.resetPressedState()
+          self.handleHotkeyUp()
+          return
+        }
+
+        // Every 200 ms, check physical key state to recover from dropped key-up events.
+        // Only synthesize release after observing a real `true -> false` transition during this
+        // session so hardware/OS quirks that always return `false` can never cut off recording.
+        if self.recordingTimerTicks % 4 == 0, self.hotkeyService.isHoldingPhysicalKey {
+          if self.hotkeyService.isPressedKeyPhysicallyDown() {
+            self.observedPhysicalKeyDownThisSession = true
+            self.missedPhysicalKeyTicks = 0
+          } else if self.observedPhysicalKeyDownThisSession {
+            self.missedPhysicalKeyTicks += 1
+            if self.missedPhysicalKeyTicks >= 2 {
+              self.log("Synthesizing hotkey release (physical key no longer pressed)")
+              self.hotkeyService.resetPressedState()
+              self.handleHotkeyUp()
+            }
+          }
+        }
       }
     }
     if let recordingTimer {
@@ -211,6 +564,9 @@ extension FridayController {
   func stopRecordingTimer() {
     recordingTimer?.invalidate()
     recordingTimer = nil
+    recordingTimerTicks = 0
+    missedPhysicalKeyTicks = 0
+    observedPhysicalKeyDownThisSession = false
   }
 
   func scheduleIdleReset(seconds: Double, sessionID: UUID?) {
@@ -224,7 +580,11 @@ extension FridayController {
       if let sessionID, self.activeSessionID != sessionID {
         return
       }
+      if sessionID == nil, self.isPipelineBusy {
+        return
+      }
 
+      self.hotkeyService.setInterceptEscape(false)
       self.pipelineState = .idle
       self.statusMessage = "Ready"
       self.recordingDuration = 0
@@ -246,6 +606,7 @@ extension FridayController {
       return
     }
 
+    hotkeyService.setInterceptEscape(false)
     pipelineState = .error
     statusMessage = message
     hudController.show(state: .error, message: message, duration: nil, showsCompletionCheck: false)
@@ -267,18 +628,21 @@ extension FridayController {
     try? fileManager.removeItem(atPath: path)
   }
 
-  func ensureContinuousCaptureReady() throws {
+  func ensureCaptureSessionStarted(sessionID: UUID) async throws {
     if !audioCaptureService.isContinuousCaptureRunning {
       try audioCaptureService.startContinuousCapture()
     }
 
     do {
-      try audioCaptureService.beginSession()
+      try await audioCaptureService.startSession(id: sessionID)
     } catch {
+      guard isSessionActive(sessionID) else {
+        throw CancellationError()
+      }
       // Recover once for transient engine interruptions.
       audioCaptureService.stopContinuousCapture()
       try audioCaptureService.startContinuousCapture()
-      try audioCaptureService.beginSession()
+      try await audioCaptureService.startSession(id: sessionID)
     }
   }
 

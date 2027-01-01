@@ -50,29 +50,111 @@ struct EmbeddingW {
     }
 }
 
+/// Step-preallocated KV cache for one decoder layer. Grows in `step`-token chunks
+/// and writes new tokens via slice updates instead of reallocating and copying the
+/// full history on every decode step.
+struct KVCache {
+    static let defaultStep = 256
+
+    let step: Int
+    private(set) var keys: MLXArray?
+    private(set) var values: MLXArray?
+    private(set) var offset: Int = 0
+
+    init(step: Int = KVCache.defaultStep) {
+        precondition(step > 0, "KVCache step must be positive")
+        self.step = step
+    }
+
+    /// Allocated capacity along the sequence dimension (axis 2).
+    var capacity: Int {
+        keys?.dim(2) ?? 0
+    }
+
+    /// Returns the new total capacity required when appending `added` tokens at
+    /// `currentOffset` with `currentCapacity` allocated, or `nil` if the current
+    /// allocation is already large enough.
+    static func nextCapacity(
+        currentOffset: Int,
+        currentCapacity: Int,
+        added: Int,
+        step: Int = defaultStep
+    ) -> Int? {
+        precondition(step > 0 && added >= 0 && currentOffset >= 0 && currentCapacity >= 0)
+        let required = currentOffset + added
+        guard currentCapacity == 0 || required > currentCapacity else {
+            return nil
+        }
+        let chunkCount = max(1, (step + added - 1) / step)
+        return currentOffset + chunkCount * step
+    }
+
+    /// Appends `[B, numKVHeads, L, headDim]` keys/values and returns the valid
+    /// `[B, numKVHeads, 0 ..< offset, headDim]` slices for attention.
+    mutating func update(keys newKeys: MLXArray, values newValues: MLXArray) -> (MLXArray, MLXArray) {
+        let previous = offset
+        let added = newKeys.dim(2)
+        precondition(added > 0, "KVCache.update requires non-empty sequence")
+
+        if let targetCapacity = Self.nextCapacity(
+            currentOffset: previous,
+            currentCapacity: capacity,
+            added: added,
+            step: step
+        ) {
+            let (batch, numKVHeads, headDim) = (newKeys.dim(0), newKeys.dim(1), newKeys.dim(3))
+            let growth = targetCapacity - previous
+            let kChunk = MLXArray.zeros([batch, numKVHeads, growth, headDim], dtype: newKeys.dtype)
+            let vChunk = MLXArray.zeros([batch, numKVHeads, growth, headDim], dtype: newValues.dtype)
+            if let existingK = keys, let existingV = values, previous > 0 {
+                let liveK = previous == existingK.dim(2)
+                    ? existingK : existingK[0..., 0..., 0 ..< previous, 0...]
+                let liveV = previous == existingV.dim(2)
+                    ? existingV : existingV[0..., 0..., 0 ..< previous, 0...]
+                keys = concatenated([liveK, kChunk], axis: 2)
+                values = concatenated([liveV, vChunk], axis: 2)
+            } else {
+                keys = kChunk
+                values = vChunk
+            }
+        }
+
+        offset = previous + added
+        keys![0..., 0..., previous ..< offset, 0...] = newKeys
+        values![0..., 0..., previous ..< offset, 0...] = newValues
+        return (
+            keys![0..., 0..., 0 ..< offset, 0...],
+            values![0..., 0..., 0 ..< offset, 0...]
+        )
+    }
+
+    /// Underlying cache buffers that callers must evaluate alongside the step's
+    /// output so MLX does not accumulate an unbounded lazy slice-update graph.
+    var stateArrays: [MLXArray] {
+        guard let keys, let values else { return [] }
+        return [keys, values]
+    }
+}
+
 struct DecoderLayer {
     let q, k, v, o, gate, up, down: LinearW
     let qNorm, kNorm, inputNorm, postNorm: RMSNormW
     let numHeads, numKVHeads, headDim: Int
     let ropeTheta: Float
 
-    func callAsFunction(_ x: MLXArray, cache: inout (MLXArray, MLXArray)?) -> MLXArray {
+    func callAsFunction(_ x: MLXArray, cache: inout KVCache) -> MLXArray {
         let (B, L) = (x.dim(0), x.dim(1))
         let h = inputNorm(x)
         var qh = qNorm(q(h).reshaped(B, L, numHeads, headDim)).transposed(0, 2, 1, 3)
         var kh = kNorm(k(h).reshaped(B, L, numKVHeads, headDim)).transposed(0, 2, 1, 3)
-        var vh = v(h).reshaped(B, L, numKVHeads, headDim).transposed(0, 2, 1, 3)
-        let offset = cache?.0.dim(2) ?? 0
+        let vh = v(h).reshaped(B, L, numKVHeads, headDim).transposed(0, 2, 1, 3)
+        let offset = cache.offset
         qh = MLXFast.RoPE(qh, dimensions: headDim, traditional: false, base: ropeTheta, scale: 1, offset: offset)
         kh = MLXFast.RoPE(kh, dimensions: headDim, traditional: false, base: ropeTheta, scale: 1, offset: offset)
-        if let (pk, pv) = cache {
-            kh = concatenated([pk, kh], axis: 2)
-            vh = concatenated([pv, vh], axis: 2)
-        }
-        cache = (kh, vh)
+        let (cachedK, cachedV) = cache.update(keys: kh, values: vh)
         // Prefill (L > 1) is causal; a single decode step attends to everything cached.
         let a = MLXFast.scaledDotProductAttention(
-            queries: qh, keys: kh, values: vh, scale: 1 / sqrt(Float(headDim)),
+            queries: qh, keys: cachedK, values: cachedV, scale: 1 / sqrt(Float(headDim)),
             mask: L > 1 ? .causal : .none)
         let y = x + o(a.transposed(0, 2, 1, 3).reshaped(B, L, numHeads * headDim))
         let m = postNorm(y)
@@ -129,7 +211,7 @@ public final class TextDecoder {
     }
 
     /// Runs the decoder on input embeddings [1, L, hidden] and returns logits of the last position.
-    func forward(_ embeds: MLXArray, cache: inout [(MLXArray, MLXArray)?]) -> MLXArray {
+    func forward(_ embeds: MLXArray, cache: inout [KVCache]) -> MLXArray {
         var h = embeds
         for i in layers.indices {
             h = layers[i](h, cache: &cache[i])

@@ -12,7 +12,7 @@ struct ReleaseScriptTests {
   @Test
   func buildScriptDefaultsToCurrentReleaseVersion() throws {
     let script = try read("scripts/build-local-app.sh")
-    #expect(script.contains(#"SHORT_VERSION="${FRIDAY_SHORT_VERSION:-0.5.3}""#))
+    #expect(script.contains(#"SHORT_VERSION="${FRIDAY_SHORT_VERSION:-0.5.4}""#))
   }
 
   @Test
@@ -57,13 +57,6 @@ struct ReleaseScriptTests {
     let replaceRange = try #require(script.range(of: #"rm -rf "$TARGET_APP""#))
     let copyRange = try #require(script.range(of: #"ditto "$SOURCE_APP" "$TARGET_APP""#))
     #expect(replaceRange.lowerBound < copyRange.lowerBound)
-  }
-
-  @Test
-  func realSmokeDefaultsToMediumOnly() throws {
-    let script = try read("scripts/internal/iterate_real_smoke.sh")
-    #expect(script.contains(#"FRIDAY_REAL_SMOKE_MODELS", "medium""#))
-    #expect(script.contains(#"required_models = ["medium"]"#))
   }
 
   private func read(_ relativePath: String) throws -> String {

@@ -48,6 +48,47 @@ public enum MelSpectrogram {
         return out
     }()
 
+    /// Periodic 400-point Hann window matching Whisper / HF feature extraction.
+    public static let hannWindow: [Float] = (0 ..< nFFT).map {
+        Float(0.5 - 0.5 * cos(2.0 * Double.pi * Double($0) / Double(nFFT)))
+    }
+
+    /// Pre-evaluated constant MLX arrays so `compute` does not rebuild the Hann
+    /// window or re-upload the 128x201 mel filterbank on every dictation. Swift
+    /// `static let` guarantees thread-safe one-time initialization, and `eval`
+    /// materializes leaf buffers so they are safe to read across threads.
+    static let windowArray: MLXArray = {
+        let array = MLXArray(hannWindow)
+        eval(array)
+        return array
+    }()
+
+    static let filterbankArray: MLXArray = {
+        let array = MLXArray(filters, [nMels, nFFT / 2 + 1])
+        eval(array)
+        return array
+    }()
+
+    /// Reflect padding identical to `np.pad(audio, pad, mode="reflect")`.
+    static func reflectPad(_ audio: [Float], pad: Int) -> [Float] {
+        let count = audio.count
+        var padded = [Float](repeating: 0, count: count + 2 * pad)
+        padded.withUnsafeMutableBufferPointer { dst in
+            audio.withUnsafeBufferPointer { src in
+                guard let dstBase = dst.baseAddress, let srcBase = src.baseAddress else { return }
+                for i in 0 ..< pad {
+                    dstBase[i] = srcBase[pad - i]
+                }
+                dstBase.advanced(by: pad).update(from: srcBase, count: count)
+                let tailBase = pad + count
+                for i in 0 ..< pad {
+                    dstBase[tailBase + i] = srcBase[count - 2 - i]
+                }
+            }
+        }
+        return padded
+    }
+
     /// Log-mel features for 16 kHz mono float audio. Returns [nMels, frames]
     /// float32 with frames = audio.count / hopLength.
     public static func compute(_ audio: [Float]) throws -> MLXArray {
@@ -55,22 +96,14 @@ public enum MelSpectrogram {
         guard audio.count > pad else {
             throw Qwen3ASRError.badAudio("audio too short: \(audio.count) samples")
         }
-        // Reflect padding, as np.pad(mode="reflect"): [c b a b c d c b] for pad 2.
-        var padded = [Float](repeating: 0, count: audio.count + 2 * pad)
-        for i in 0 ..< pad { padded[i] = audio[pad - i] }
-        for i in 0 ..< audio.count { padded[pad + i] = audio[i] }
-        for i in 0 ..< pad { padded[pad + audio.count + i] = audio[audio.count - 2 - i] }
+        let padded = reflectPad(audio, pad: pad)
 
         let x = MLXArray(padded)
         let nFrames = 1 + (padded.count - nFFT) / hopLength
         let frames = asStrided(x, [nFrames, nFFT], strides: [hopLength, 1])
-        let window = MLXArray((0 ..< nFFT).map {
-            Float(0.5 - 0.5 * cos(2.0 * Double.pi * Double($0) / Double(nFFT)))
-        })
-        let spec = rfft(frames * window, axis: -1)
+        let spec = rfft(frames * windowArray, axis: -1)
         let magnitudes = square(abs(spec))  // [nFrames, 201]
-        let fb = MLXArray(filters, [nMels, nFFT / 2 + 1])
-        let mel = matmul(fb, magnitudes.T)  // [nMels, nFrames]
+        let mel = matmul(filterbankArray, magnitudes.T)  // [nMels, nFrames]
         guard nFrames > 1 else {
             throw Qwen3ASRError.badAudio("audio too short for one mel frame")
         }

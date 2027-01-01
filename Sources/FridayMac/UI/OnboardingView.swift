@@ -78,6 +78,14 @@ struct OnboardingView: View {
           actionDisabled: controller.downloadingModel != nil
         )
 
+        if controller.downloadingModel != nil {
+          downloadProgressCard
+        } else if let error = controller.downloadErrorMessage, !error.isEmpty {
+          Text(error)
+            .font(.system(size: 12))
+            .foregroundStyle(.red)
+        }
+
         HStack {
           if controller.requiresOnboarding {
             Text("Setup incomplete")
@@ -90,6 +98,11 @@ struct OnboardingView: View {
           }
 
           Spacer()
+
+          Button("Open Settings…") {
+            controller.openSettingsWindow()
+          }
+          .buttonStyle(.bordered)
         }
 
         Text("Tip: Hold \(controller.settings.pushToTalkKey.displayName), speak, release to paste.")
@@ -113,6 +126,46 @@ struct OnboardingView: View {
       .padding(20)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+  }
+
+  private var downloadProgressCard: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text("Downloading \(controller.downloadingModel?.displayName ?? "Model")")
+          .font(.system(size: 13, weight: .semibold))
+        Spacer()
+        Button("Cancel") {
+          controller.cancelModelDownload()
+        }
+        .buttonStyle(.bordered)
+      }
+
+      if let progress = controller.downloadProgress {
+        ProgressView(value: progress.fractionCompleted)
+          .progressViewStyle(.linear)
+        HStack {
+          Text("File \(progress.fileIndex)/\(progress.totalFiles): \(progress.fileName)")
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+          Spacer()
+          Text("\(progress.formattedProgress) (\(Int((progress.fractionCompleted * 100).rounded()))%)")
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(.secondary)
+        }
+      } else {
+        ProgressView()
+          .progressViewStyle(.linear)
+        Text("Preparing download…")
+          .font(.system(size: 11))
+          .foregroundStyle(.secondary)
+      }
+    }
+    .padding(14)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(
+      RoundedRectangle(cornerRadius: 16, style: .continuous)
+        .fill(Color.white.opacity(0.08))
+    )
   }
 
   private var modelPolicySection: some View {

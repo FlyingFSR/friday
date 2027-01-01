@@ -19,7 +19,7 @@ extension FridayController {
       ) { [weak self] _ in
         Task { @MainActor in
           self?.refreshPermissions()
-          self?.startHotkeyIfPossible()
+          self?.ensureHotkeyHealthy()
           self?.startPermissionPolling(duration: 5)
           self?.updateOnboardingRequirement()
           self?.statusBarController?.ensureVisible()
@@ -28,9 +28,18 @@ extension FridayController {
       }
     }
 
+    registerSystemLifecycleObserversIfNeeded()
+
     Task {
+      // Load vocabulary before settings so the post-processor has the user's entries ready.
+      vocabulary = await vocabularyStore.load()
+      vocabularyErrorMessage = await vocabularyStore.lastLoadError
+      postProcessService.updateVocabulary(vocabulary)
       settings = await settingsStore.load()
       hotkeyService.setSelectedHotkey(settings.pushToTalkKey)
+      hudController.setPlacement(settings.hudPlacement)
+      audioCaptureService.setSelectedInputDeviceUID(settings.selectedInputDeviceUID)
+      refreshAvailableInputDevices()
       await syncAutoStartWithSystem()
       await migrateAwayFromRetiredModelsIfNeeded()
       cleanupStaleArtifactsOnBootstrap()
@@ -40,10 +49,81 @@ extension FridayController {
       await refreshInstalledModelsFromDisk()
       await loadSpeechEngineIfModelReady()
       onboardingWindowController = OnboardingWindowController(controller: self)
-      startHotkeyIfPossible()
+      ensureHotkeyHealthy()
       updateOnboardingRequirement()
       statusBarController?.ensureVisible()
       log("Friday initialized")
+    }
+  }
+
+  func ensureHotkeyHealthy() {
+    do {
+      try hotkeyService.ensureHealthy()
+      if hotkeyService.isRunning, !permissionService.inputMonitoringGranted(),
+         !loggedInputMonitoringPreflightMismatch {
+        log("Hotkey service active but Input Monitoring preflight is still false.")
+        loggedInputMonitoringPreflightMismatch = true
+      }
+    } catch {
+      permissions.inputMonitoring = permissionService.inputMonitoringGranted() || inferredInputMonitoringGranted
+      log("Hotkey unavailable: \(error.localizedDescription)")
+    }
+  }
+
+  private func registerSystemLifecycleObserversIfNeeded() {
+    let workspaceCenter = NSWorkspace.shared.notificationCenter
+
+    if workspaceWakeObserver == nil {
+      workspaceWakeObserver = workspaceCenter.addObserver(
+        forName: NSWorkspace.didWakeNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        Task { @MainActor in
+          self?.handleSystemWake(reason: "system wake")
+        }
+      }
+    }
+
+    if sessionActiveObserver == nil {
+      sessionActiveObserver = workspaceCenter.addObserver(
+        forName: NSWorkspace.sessionDidBecomeActiveNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        Task { @MainActor in
+          self?.handleSystemWake(reason: "session became active")
+        }
+      }
+    }
+
+    if screenParametersObserver == nil {
+      screenParametersObserver = NotificationCenter.default.addObserver(
+        forName: NSApplication.didChangeScreenParametersNotification,
+        object: nil,
+        queue: .main
+      ) { [weak self] _ in
+        Task { @MainActor in
+          self?.statusBarController?.handleEnvironmentChange()
+        }
+      }
+    }
+  }
+
+  func handleSystemWake(reason: String) {
+    log("Recovering after \(reason)")
+    if pipelineState == .recording {
+      cancelRecordingSilently(reason: reason)
+    }
+    hotkeyService.resetPressedState()
+    audioCaptureService.stopContinuousCapture()
+
+    wakeRecoveryTask?.cancel()
+    wakeRecoveryTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: 500_000_000)
+      guard let self, !Task.isCancelled else { return }
+      self.ensureHotkeyHealthy()
+      self.statusBarController?.handleEnvironmentChange()
     }
   }
 
@@ -54,10 +134,23 @@ extension FridayController {
     onboardingWindowController?.show()
   }
 
+  func openSettingsWindow() {
+    refreshPermissions()
+    refreshAvailableInputDevices()
+    if settingsWindowController == nil {
+      settingsWindowController = SettingsWindowController(controller: self)
+    }
+    settingsWindowController?.show()
+  }
+
   func handleExternalActivationRequest() {
     NSApp.activate(ignoringOtherApps: true)
     statusBarController?.ensureVisible()
-    openSetupAssistant()
+    if requiresOnboarding {
+      openSetupAssistant()
+    } else {
+      openSettingsWindow()
+    }
     log("Activation request received from a second launch")
   }
 
@@ -66,13 +159,34 @@ extension FridayController {
     permissionPollingTask = nil
     pendingIdleResetTask?.cancel()
     pendingIdleResetTask = nil
+    audioCaptureStartTask?.cancel()
+    audioCaptureStartTask = nil
+    modelDownloadTask?.cancel()
+    modelDownloadTask = nil
+    transcriptionWatchdogTask?.cancel()
+    transcriptionWatchdogTask = nil
     transcriptionTask?.cancel()
     transcriptionTask = nil
+    wakeRecoveryTask?.cancel()
+    wakeRecoveryTask = nil
 
     if let didBecomeActiveObserver {
       NotificationCenter.default.removeObserver(didBecomeActiveObserver)
       self.didBecomeActiveObserver = nil
     }
+    if let workspaceWakeObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(workspaceWakeObserver)
+      self.workspaceWakeObserver = nil
+    }
+    if let sessionActiveObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(sessionActiveObserver)
+      self.sessionActiveObserver = nil
+    }
+    if let screenParametersObserver {
+      NotificationCenter.default.removeObserver(screenParametersObserver)
+      self.screenParametersObserver = nil
+    }
+    clearRecentTranscripts()
     hotkeyService.stop()
     audioCaptureService.stopContinuousCapture()
   }
